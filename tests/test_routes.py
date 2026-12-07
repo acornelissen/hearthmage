@@ -1266,15 +1266,88 @@ def _with_history(tmp_path, monkeypatch):
     return appmod
 
 
-def test_history_page_renders_sparkline(client: TestClient, tmp_path, monkeypatch):
+def test_history_page_draws_room_and_target_for_the_last_day(client: TestClient, tmp_path, monkeypatch):
+    import time
+
     appmod = _with_history(tmp_path, monkeypatch)
-    for i in range(5):
-        appmod.history.record_temp("1", 19.0 + i * 0.2, 21.0, ts=100.0 + i)
+    now = time.time()
+    for i in range(6):  # half an hour of readings, target raised part-way
+        appmod.history.record_temp("1", 19.0 + i * 0.2, 21.0 if i < 3 else 22.0, ts=now - 3000 + i * 300)
+    appmod.history.record_temp("1", 5.0, 30.0, ts=now - 40 * 86400)  # older than both charts
     resp = client.get("/history")
     assert resp.status_code == 200
     assert "Living Room" in resp.text
-    assert "<polyline" in resp.text  # a sparkline was drawn
-    assert "5 readings" in resp.text
+    assert "Last 24 hours" in resp.text
+    day = resp.text.split("Last 24 hours")[1].split("</figure>")[0]
+    assert day.count('class="chart-room"') == 1 and day.count('class="chart-target"') == 1
+    assert "24-hour range 19.0&ndash;20.0&deg;C" in resp.text
+    assert "<span>22.0&deg;</span><span>19.0&deg;</span>" in resp.text  # scale covers the target
+
+
+def test_history_page_draws_thirty_days_as_daily_averages(client: TestClient, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    appmod = _with_history(tmp_path, monkeypatch)
+    noon = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+    for back in (4, 3, 2):  # whole days ago: off the 24 h chart
+        ts = (noon - timedelta(days=back)).timestamp()
+        appmod.history.record_temp("1", 16.0, 18.0, ts=ts)
+        appmod.history.record_temp("1", 17.0, 18.0, ts=ts + 60)
+    resp = client.get("/history")
+    assert "Last 24 hours" not in resp.text
+    month = resp.text.split("Last 30 days")[1].split("</figure>")[0]
+    assert month.count("<polyline") == 2  # daily mean and target
+    assert month.count("<polygon") == 1  # the low-to-high band
+    assert "<span>18.0&deg;</span><span>16.0&deg;</span>" in month
+
+
+def test_by_day_weights_hours_by_their_readings():
+    from datetime import datetime
+
+    import hearthmage.app as appmod
+
+    day = datetime(2026, 12, 1)
+    hours = [
+        {"hour": day.replace(hour=1).timestamp(), "n": 3, "current_avg": 16.0, "current_min": 15.0,
+         "current_max": 17.0, "setpoint_avg": 18.0, "heat_seconds": 600.0},
+        {"hour": day.replace(hour=23).timestamp(), "n": 1, "current_avg": 20.0, "current_min": 20.0,
+         "current_max": 20.0, "setpoint_avg": None, "heat_seconds": 30.0},
+        {"hour": day.replace(day=2).timestamp(), "n": 0, "current_avg": None, "current_min": None,
+         "current_max": None, "setpoint_avg": 18.0, "heat_seconds": 0.0},
+    ]
+    days = appmod._by_day(hours)
+    assert list(days) == [day.date()]
+    d = days[day.date()]
+    assert (d["current"], d["low"], d["high"], d["setpoint"], d["heat_seconds"]) == (17.0, 15.0, 20.0, 18.0, 630.0)
+
+
+def test_chart_breaks_lines_at_gaps_and_while_off():
+    import hearthmage.app as appmod
+
+    points = [
+        {"ts": 0, "current": 18.0, "setpoint": 20.0},
+        {"ts": 300, "current": 19.0, "setpoint": 20.0},
+        {"ts": 600, "current": 20.0, "setpoint": 1.0},   # off: no target line
+        {"ts": 900, "current": 19.0, "setpoint": None},
+        {"ts": 3000, "current": 18.0, "setpoint": 18.0},  # readings missing before this
+        {"ts": 3300, "current": 18.0, "setpoint": 18.0},
+    ]
+    chart = appmod._chart(points, 0, 3600, 300)
+    assert len(chart["room"]) == 2 and len(chart["target"]) == 2
+    assert (chart["lo"], chart["hi"]) == (18.0, 20.0)  # the off target does not stretch the scale
+    first_target = chart["target"][0].split()
+    assert first_target[0] == "4.0,4.0"  # starts at the left edge, at the top (20 C)
+    assert first_target[-1].endswith(",4.0") and len(first_target) == 4  # two buckets wide
+    assert chart["room"][0].split()[0] == "4.0,92.0"  # 18 C at the bottom
+
+
+def test_chart_needs_two_points_and_keeps_a_flat_line_flat():
+    import hearthmage.app as appmod
+
+    one = [{"ts": 10, "current": 18.0, "setpoint": 18.0}]
+    assert appmod._chart(one, 0, 100, 10) is None
+    flat = appmod._chart(one + [{"ts": 20, "current": 18.0, "setpoint": None}], 0, 100, 10)
+    assert (flat["lo"], flat["hi"]) == (17.5, 18.5)
 
 
 def test_history_page_without_data_shows_placeholder(client: TestClient, tmp_path, monkeypatch):

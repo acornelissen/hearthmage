@@ -1,3 +1,23 @@
+{# One chart: room temperature (solid) and target (dashed) on a shared scale.
+   Lines are SVG presentation attributes and classes only (no inline style). #}
+{% macro chart(c, name, title, from_label) -%}
+<figure class="chart">
+  <figcaption class="chart-cap">{{ title }}</figcaption>
+  <div class="chart-body">
+    <span class="chart-y" aria-hidden="true"><span>{{ '%.1f'|format(c.hi) }}&deg;</span><span>{{ '%.1f'|format(c.lo) }}&deg;</span></span>
+    <svg class="chart-svg" viewBox="0 0 320 96" preserveAspectRatio="none" role="img"
+         aria-label="{{ name }}, {{ title|lower }}: room temperature{% if c.target %} and target{% endif %}, scale {{ '%.1f'|format(c.lo) }} to {{ '%.1f'|format(c.hi) }} degrees">
+      {% for seg in c.band %}<polygon class="chart-room" points="{{ seg }}" fill="currentColor" fill-opacity="0.18" stroke="none"/>
+      {% endfor %}
+      {% for seg in c.target %}<polyline class="chart-target" points="{{ seg }}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4"/>
+      {% endfor %}
+      {% for seg in c.room %}<polyline class="chart-room" points="{{ seg }}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      {% endfor %}
+    </svg>
+  </div>
+  <div class="chart-x" aria-hidden="true"><span>{{ from_label }}</span><span>Now</span></div>
+</figure>
+{%- endmacro %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -33,8 +53,14 @@
 
     <div class="page-head">
       <h1 class="page-title">Temperature history</h1>
-      <p class="page-sub">Room temperature over time, recorded from the poller.
-        For energy history see the Energy page.</p>
+      <p class="page-sub">Room temperature and target over time. For heating time
+        and cost see the <a href="/energy">Energy page</a>.</p>
+      <p class="chart-legend">
+        <svg class="chart-key chart-room" viewBox="0 0 28 8" aria-hidden="true" focusable="false"><line x1="1" y1="4" x2="27" y2="4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Room
+        <svg class="chart-key chart-target" viewBox="0 0 28 8" aria-hidden="true" focusable="false"><line x1="1" y1="4" x2="27" y2="4" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4"/></svg>
+        Target (no line while off)
+      </p>
     </div>
 
     {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
@@ -42,17 +68,16 @@
     {% for z in zones %}
     <section class="panel">
       <h2 class="panel-title">{{ z.name }}</h2>
-      {% if z.points %}
+      {% if z.day or z.month %}
+      {% if z.latest is not none %}
       <p class="summary">Now {{ '%.1f'|format(z.latest) }}&deg;C
         <span class="sep" aria-hidden="true">&middot;</span>
-        range {{ '%.1f'|format(z.low) }}&ndash;{{ '%.1f'|format(z.high) }}&deg;C
+        {% if z.is_off %}off{% elif z.target is not none %}target {{ '%g'|format(z.target) }}&deg;C{% else %}no target{% endif %}
         <span class="sep" aria-hidden="true">&middot;</span>
-        {{ z.count }} readings</p>
-      <svg class="sparkline" viewBox="0 0 320 64" preserveAspectRatio="none"
-           role="img" aria-label="Temperature trend for {{ z.name }}">
-        <polyline points="{{ z.points }}" fill="none" stroke="currentColor"
-                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
+        24-hour range {{ '%.1f'|format(z.low) }}&ndash;{{ '%.1f'|format(z.high) }}&deg;C</p>
+      {% endif %}
+      {% if z.day %}{{ chart(z.day, z.name, "Last 24 hours", "24 h ago") }}{% endif %}
+      {% if z.month %}{{ chart(z.month, z.name, "Last 30 days: daily average, with the day's low to high shaded", "30 days ago") }}{% endif %}
       {% else %}
       <p class="panel-note muted">Not enough readings yet. Come back once the poller
         has collected a few.</p>

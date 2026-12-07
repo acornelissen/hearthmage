@@ -39,7 +39,7 @@ from hearthmage.auth import (
     throttle_key,
 )
 from hearthmage.backups import build_bundle, restore_bundle, tighten_data_files
-from hearthmage.domain import HearthClient, HearthError
+from hearthmage.domain import MIN_TEMP, HearthClient, HearthError
 from hearthmage.energy import cost, daily_kwh
 from hearthmage.energy_store import EnergyStore
 from hearthmage.fake_client import FakeHearthClient
@@ -1404,19 +1404,67 @@ async def import_backup(request: Request, backup: UploadFile = File(...)) -> Res
 # ---- history ------------------------------------------------------------
 
 
-def _sparkline_points(values: list[float], width: int = 320, height: int = 64, pad: int = 4) -> str:
-    """SVG polyline points for a value series, normalised to the viewbox."""
-    if len(values) < 2:
-        return ""
+_CHART_W, _CHART_H, _CHART_PAD = 320, 96, 4  # the charts' SVG viewBox
+
+
+def _chart(points: list[dict], start: float, end: float, bucket: float) -> dict | None:
+    """SVG polylines for a zone's room temperature and target between ``start``
+    and ``end`` (epoch seconds), on one temperature scale.
+
+    ``points`` are ``{"ts", "current", "setpoint"}`` one per ``bucket`` seconds,
+    oldest first. The room line breaks where readings are missing. The target
+    is a step line, one bucket wide per point, and breaks while the zone is off
+    or has no target. Points that also carry ``low`` and ``high`` get a band
+    (an SVG polygon per stretch of the room line) between the two. None when
+    there are fewer than two points to join.
+    """
+    pts = [p for p in points if p["current"] is not None and start <= p["ts"] <= end]
+    if len(pts) < 2 or end <= start:
+        return None
+
+    def target(p: dict) -> float | None:
+        sp = p["setpoint"]
+        return sp if sp is not None and sp >= MIN_TEMP else None  # below the range = off
+
+    values = [p["current"] for p in pts] + [t for t in map(target, pts) if t is not None]
+    banded = all(p.get("low") is not None and p.get("high") is not None for p in pts)
+    if banded:
+        values += [p["low"] for p in pts] + [p["high"] for p in pts]
     lo, hi = min(values), max(values)
-    span = (hi - lo) or 1.0
-    n = len(values)
-    pts = []
-    for i, v in enumerate(values):
-        x = pad + (width - 2 * pad) * i / (n - 1)
-        y = pad + (height - 2 * pad) * (1 - (v - lo) / span)
-        pts.append(f"{x:.1f},{y:.1f}")
-    return " ".join(pts)
+    if hi - lo < 1.0:  # a flat day should look flat, not fill the chart with noise
+        lo, hi = (lo + hi) / 2 - 0.5, (lo + hi) / 2 + 0.5
+
+    def xy(ts: float, value: float) -> str:
+        x = _CHART_PAD + (_CHART_W - 2 * _CHART_PAD) * (min(ts, end) - start) / (end - start)
+        y = _CHART_PAD + (_CHART_H - 2 * _CHART_PAD) * (1 - (value - lo) / (hi - lo))
+        return f"{x:.1f},{y:.1f}"
+
+    room: list[list[str]] = []
+    goal: list[list[str]] = []
+    bands: list[tuple[list[str], list[str]]] = []  # (upper edge, lower edge) per stretch
+    prev_ts, prev_target = None, None
+    for p in pts:
+        gap = prev_ts is None or p["ts"] - prev_ts > 2.5 * bucket
+        if gap:
+            room.append([])
+            bands.append(([], []))
+        room[-1].append(xy(p["ts"], p["current"]))
+        if banded:
+            bands[-1][0].append(xy(p["ts"], p["high"]))
+            bands[-1][1].append(xy(p["ts"], p["low"]))
+        t = target(p)
+        if t is not None:
+            if gap or prev_target is None:
+                goal.append([])
+            goal[-1] += [xy(p["ts"], t), xy(p["ts"] + bucket, t)]
+        prev_ts, prev_target = p["ts"], t
+    return {
+        "room": [" ".join(seg) for seg in room if len(seg) > 1],
+        "target": [" ".join(seg) for seg in goal],
+        "band": [" ".join(up + low[::-1]) for up, low in bands if len(up) > 1],
+        "lo": lo,
+        "hi": hi,
+    }
 
 
 _WASTE_DAYS = 30  # how far back the history page lists waste events
@@ -1452,22 +1500,61 @@ def _waste_view(zone: str) -> dict:
     }
 
 
+_DAY_BUCKET = 300  # seconds per point on the 24-hour chart
+_MONTH_DAYS = 30
+
+
+def _by_day(hourly: list[dict]) -> dict[date, dict]:
+    """Hourly history rows summed into local calendar days, oldest first:
+    ``current`` (mean), ``low``, ``high``, ``setpoint`` (mean target, None if
+    never set) and ``heat_seconds``."""
+    days: dict[date, dict] = {}
+    for h in hourly:
+        if not h["n"] or h["current_avg"] is None:
+            continue
+        d = days.setdefault(
+            datetime.fromtimestamp(h["hour"]).date(),
+            {"n": 0, "sum": 0.0, "low": h["current_min"], "high": h["current_max"],
+             "sp_n": 0, "sp_sum": 0.0, "heat_seconds": 0.0},
+        )
+        d["n"] += h["n"]
+        d["sum"] += h["current_avg"] * h["n"]
+        d["low"], d["high"] = min(d["low"], h["current_min"]), max(d["high"], h["current_max"])
+        if h["setpoint_avg"] is not None:
+            d["sp_n"] += h["n"]
+            d["sp_sum"] += h["setpoint_avg"] * h["n"]
+        d["heat_seconds"] += h["heat_seconds"]
+    for d in days.values():
+        d["current"] = d["sum"] / d["n"]
+        d["setpoint"] = d["sp_sum"] / d["sp_n"] if d["sp_n"] else None
+    return days
+
+
 @app.get("/history", response_class=HTMLResponse)
 def history_page(request: Request, client: HearthClient = Depends(get_client)) -> HTMLResponse:
     rooms, error = _safe_rooms(client)
+    now = datetime.now(timezone.utc).timestamp()
+    day_start, month_start = now - 86400, now - _MONTH_DAYS * 86400
+    history.roll_up()  # so the 30-day chart reaches the current hour
     zones = []
     for room in rooms:
-        series = history.temp_series(room.id, limit=1000)
-        currents = [s["current"] for s in series if s["current"] is not None]
+        day = history.temp_buckets(room.id, day_start, _DAY_BUCKET)
+        month = [
+            {"ts": datetime.combine(day_, datetime.min.time()).timestamp(), **d}
+            for day_, d in _by_day(history.hourly_series(room.id, month_start)).items()
+        ]
+        currents = [p["current"] for p in day]
         zones.append(
             {
                 "id": room.id,
                 "name": room.name,
-                "points": _sparkline_points(currents),
-                "count": len(currents),
+                "day": _chart(day, day_start, now, _DAY_BUCKET),
+                "month": _chart(month, month_start - 86400, now, 86400),
                 "latest": currents[-1] if currents else None,
                 "low": min(currents) if currents else None,
                 "high": max(currents) if currents else None,
+                "target": None if room.is_off else room.target_temp,
+                "is_off": room.is_off,
                 "waste": _waste_view(room.id),
             }
         )
