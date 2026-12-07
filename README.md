@@ -16,6 +16,11 @@ screenshots.
 
 - **LAN-only.** The Nexho hub has no auth on its LAN interface. Never
   port-forward or expose it (or this app) to the internet.
+- **One optional internet call.** If you set a location under Settings >
+  Outdoor temperature, the app asks `api.open-meteo.com` once an hour, over
+  HTTPS, for the outdoor temperature there. It sends only the location rounded
+  to 0.1 degree (about 10 km). Leave the location blank and nothing leaves
+  your network.
 - **Optional password.** By default the app is open to anyone on the LAN, which
   is fine on a trusted home network. On a shared or untrusted network (guest
   wifi, IoT VLAN), set `HEARTHMAGE_PASSWORD` to require a sign-in: the app is then

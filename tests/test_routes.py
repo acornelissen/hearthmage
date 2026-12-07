@@ -4180,3 +4180,450 @@ def test_the_schedule_page_says_which_way_the_radiator_disagrees(client, tmp_pat
         assert "Sent to the hub" not in text
     appmod.schedules.set_active("1", True)
     assert "keeps its weekly program off" in client.get("/zones/1/schedule/sync").text
+
+
+# ---- outdoor location, weather fetch and room models -------------------------
+
+
+def _held(appmod, zone, days_back, hours, temp=20.0, target=20.0, closed=False):
+    """Log ``hours`` whole hours of one-a-minute readings from noon that day.
+    ``closed`` adds one more reading at the end, so the log covers the last
+    minute too."""
+    from datetime import datetime, timedelta
+
+    start = (datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+             - timedelta(days=days_back)).timestamp()
+    for i in range(hours * 60 + (1 if closed else 0)):
+        appmod.history.record_temp(zone, temp, target, ts=start + i * 60)
+
+
+def test_save_location_stores_it_rounded_and_shows_it(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    resp = client.post("/settings/location", data={"latitude": " 52.37 ", "longitude": "-4.89"},
+                       follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/settings#outdoor"
+    assert appmod.settings.location == (52.4, -4.9)
+    page = client.get("/settings").text
+    assert 'id="latitude"' in page and 'value="52.4"' in page and 'value="-4.9"' in page
+    assert "api.open-meteo.com" in page and "Leave both fields blank" in page
+    assert "No outdoor reading yet" in page
+
+
+def test_settings_page_shows_the_latest_outdoor_reading(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    appmod.history.record_outdoor({7200: 1.0, 3600 * 400000: 4.25})
+    assert "Latest outdoor reading 4.2&nbsp;&deg;C" in client.get("/settings").text
+
+
+def test_save_location_blank_clears_it(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    resp = client.post("/settings/location", data={"latitude": "", "longitude": " "},
+                       follow_redirects=False)
+    assert resp.status_code == 303
+    assert appmod.settings.location is None
+    page = client.get("/settings").text
+    assert 'name="latitude"' in page and "No outdoor reading yet" not in page
+
+
+@pytest.mark.parametrize(
+    "lat, lon, field",
+    [("52.1", "", "longitude"), ("", "5.1", "latitude"), ("abc", "5.1", "latitude"),
+     ("91", "5.1", "latitude"), ("52.1", "1e2", "longitude")],
+)
+def test_save_location_rejects_bad_input_with_a_field_error(client: TestClient, tmp_path, monkeypatch, lat, lon, field):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("10", "20")
+    resp = client.post("/settings/location", data={"latitude": lat, "longitude": lon},
+                       follow_redirects=False)
+    assert resp.status_code == 400
+    assert f'id="{field}_error" role="alert"' in resp.text
+    assert f'aria-describedby="{field}_error"' in resp.text
+    field_input = resp.text.split(f'id="{field}" name="{field}"')[1].split(">")[0]
+    assert "autofocus" in field_input and 'aria-invalid="true"' in field_input
+    assert f'value="{lat}"' in resp.text and f'value="{lon}"' in resp.text  # what was typed is kept
+    assert appmod.settings.location == (10.0, 20.0)  # nothing was saved
+
+
+def test_save_location_from_another_site_is_refused(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    resp = client.post("/settings/location", data={"latitude": "52.1", "longitude": "5.1"},
+                       headers={"origin": "http://evil.example"}, follow_redirects=False)
+    assert resp.status_code == 403
+    assert appmod.settings.location is None
+
+
+def test_import_rejects_a_bad_location(tmp_path, monkeypatch):
+    appmod, _ = _mqtt_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "get_client", lambda: FakeHearthClient())  # no real hub
+    appmod.settings.set_hub("10.0.0.20", 6653)
+    before = (tmp_path / "c.json").read_text()
+    config = {"location": {"latitude": 52.1, "longitude": 500}}
+    resp = _import(json.dumps({"hearthmage_backup": 1, "config": config}).encode())
+    assert resp.status_code == 400
+    assert "outdoor location is not valid" in resp.text
+    assert (tmp_path / "c.json").read_text() == before
+    assert appmod.settings.location is None
+
+
+def test_moving_the_location_drops_the_old_places_outdoor_temperatures(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    appmod.history.record_outdoor({7200: 3.0})
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), _rough_model())})
+    client.post("/settings/location", data={"latitude": "52.1", "longitude": "5.1"})
+    assert appmod.history.outdoor_series() == {7200: 3.0}  # same place: kept
+    client.post("/settings/location", data={"latitude": "", "longitude": ""})
+    assert appmod.history.outdoor_series() == {7200: 3.0}  # no place: kept for the models
+    assert "1" in appmod._models
+    client.post("/settings/location", data={"latitude": "40.4", "longitude": "-3.7"})
+    assert appmod.history.outdoor_series() == {}
+    assert appmod._models == {}  # refitted without the old place's temperatures
+    calls = []
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: calls.append(a) or {})
+    appmod._fetch_weather(now=20000.0)
+    assert calls == [(40.4, -3.7, 30)]  # a month's backfill for the new place
+
+
+def test_a_fetch_for_a_place_the_history_is_not_for_starts_over(client: TestClient, tmp_path, monkeypatch):
+    # The config can name a new place without the form (hand edit, file restore).
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("40.4", "-3.7")
+    appmod.history.record_outdoor({3600: 3.0, 7200: 3.0}, place=(52.1, 5.1))
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), _rough_model())})
+    calls = []
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: calls.append(a) or {10800: 21.0})
+    appmod._fetch_weather(now=11000.0)
+    assert calls == [(40.4, -3.7, 30)]  # a month for the new place, not a two-day top-up
+    assert appmod.history.outdoor_series() == {10800: 21.0}
+    assert appmod._models == {}  # refitted without the old place's temperatures
+
+
+def test_pausing_and_resuming_the_same_location_keeps_its_outdoor_temperatures(client: TestClient, tmp_path, monkeypatch):
+    # Clearing keeps the history (it still describes this house); saving the
+    # same place again must not then delete it: the backfill brings back
+    # only a month of what is kept for good.
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: {7200: 3.0})
+    appmod._fetch_weather(now=20000.0)
+    client.post("/settings/location", data={"latitude": "", "longitude": ""})
+    client.post("/settings/location", data={"latitude": "52.1", "longitude": "5.1"})
+    assert appmod.history.outdoor_series() == {7200: 3.0}
+    client.post("/settings/location", data={"latitude": "", "longitude": ""})
+    client.post("/settings/location", data={"latitude": "40.4", "longitude": "-3.7"})
+    assert appmod.history.outdoor_series() == {}  # a different place: dropped
+
+
+def test_a_failed_location_save_does_not_mix_two_places(client: TestClient, tmp_path, monkeypatch):
+    # A save that fails on disk must leave the old place in force, so the
+    # weather thread does not store the new place's hours over the old
+    # one's, and a retry that succeeds still drops the old ones.
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: {7200: 3.0})
+    appmod._fetch_weather(now=20000.0)
+    from hearthmage import settings as settings_mod
+
+    real_write = settings_mod.write_json_atomic
+
+    def full_disk(path, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(settings_mod, "write_json_atomic", full_disk)
+    resp = client.post("/settings/location", data={"latitude": "40.4", "longitude": "-3.7"})
+    assert resp.status_code == 500
+    assert appmod.settings.location == (52.1, 5.1)
+    monkeypatch.setattr(settings_mod, "write_json_atomic", real_write)
+    client.post("/settings/location", data={"latitude": "40.4", "longitude": "-3.7"})
+    assert appmod.history.outdoor_series() == {}
+
+
+def test_importing_another_location_drops_the_old_places_outdoor_temperatures(tmp_path, monkeypatch):
+    appmod = _configured(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    appmod.history.record_outdoor({7200: 3.0})
+    same = {"hearthmage_backup": 1, "config": {"location": {"latitude": 52.1, "longitude": 5.1}}}
+    assert _import(json.dumps(same).encode()).status_code == 303
+    assert appmod.history.outdoor_series() == {7200: 3.0}
+    other = {"hearthmage_backup": 1, "config": {"location": {"latitude": 40.4, "longitude": -3.7}}}
+    assert _import(json.dumps(other).encode()).status_code == 303
+    assert appmod.settings.location == (40.4, -3.7)
+    assert appmod.history.outdoor_series() == {}
+
+
+def test_a_fetch_for_a_place_left_while_it_ran_is_not_stored(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+
+    def fetch_while_moving(lat, lon, past_days):
+        appmod.settings.set_location("40.4", "-3.7")  # the owner saves a new place meanwhile
+        return {7200: 3.0}
+
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", fetch_while_moving)
+    appmod._fetch_weather(now=20000.0)
+    assert appmod.history.outdoor_series() == {}
+
+
+def _weather_loop_spy(appmod, monkeypatch):
+    """Let the weather loop start, but run a recorder instead of fetching."""
+    import threading
+
+    started = threading.Event()
+    monkeypatch.setattr(appmod, "_start_background", True)
+    monkeypatch.setattr(appmod, "_weather_started", False)
+    monkeypatch.setattr(appmod, "_weather_loop", started.set)
+    return started
+
+
+def test_no_weather_thread_starts_without_a_location(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    started = _weather_loop_spy(appmod, monkeypatch)
+    client.post("/settings/location", data={"latitude": "", "longitude": ""})
+    appmod._start_weather_loop()
+    assert not started.wait(0.2)
+    assert appmod._weather_started is False
+
+
+def test_no_weather_thread_starts_in_fake_mode(client: TestClient, tmp_path, monkeypatch):
+    from hearthmage.settings import Settings
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "settings", Settings(str(tmp_path / "c.json"), env={"HEARTHMAGE_FAKE": "1"}))
+    started = _weather_loop_spy(appmod, monkeypatch)
+    client.post("/settings/location", data={"latitude": "52.1", "longitude": "5.1"})
+    assert appmod.settings.location == (52.1, 5.1)
+    assert not started.wait(0.2)
+
+
+def test_tests_start_no_weather_thread_unless_they_ask(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_weather_started", False)
+    client.post("/settings/location", data={"latitude": "52.1", "longitude": "5.1"})
+    assert appmod._weather_started is False  # conftest keeps _start_background off
+
+
+def test_saving_a_location_starts_the_weather_thread_once(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    started = _weather_loop_spy(appmod, monkeypatch)
+    client.post("/settings/location", data={"latitude": "52.1", "longitude": "5.1"})
+    assert started.wait(2)
+    assert appmod._weather_started is True
+    calls = []
+    monkeypatch.setattr(appmod.threading, "Thread", lambda *a, **k: calls.append(k))
+    appmod._start_weather_loop()  # already running: the save just wakes it
+    assert calls == []
+
+
+def test_weather_fetch_backfills_a_month_first_then_tops_up(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    calls = []
+
+    def fake_fetch(lat, lon, past_days):
+        calls.append((lat, lon, past_days))
+        return {7200: 3.5, 10800: 4.0}
+
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", fake_fetch)
+    appmod._fetch_weather(now=20000.0)
+    assert calls == []  # no location: nothing is sent
+    appmod.settings.set_location("52.1", "5.1")
+    appmod._fetch_weather(now=20000.0)
+    assert calls == [(52.1, 5.1, 30)]
+    assert appmod.history.outdoor_series() == {7200: 3.5, 10800: 4.0}
+    appmod._fetch_weather(now=20000.0)  # the newest hour is recent: a short top-up
+    assert calls[-1] == (52.1, 5.1, 2)
+    appmod._fetch_weather(now=10800.0 + 2 * 86400)  # over a day behind: backfill again
+    assert calls[-1] == (52.1, 5.1, 30)
+
+
+def test_weather_failures_log_one_warning_an_hour_with_the_short_message(tmp_path, monkeypatch, caplog):
+    from hearthmage.weather import WeatherError
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    clock = [1000.0]
+    monkeypatch.setattr(appmod, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(appmod, "_weather_warned_at", None)
+
+    def failing(lat, lon, past_days):
+        raise WeatherError("The weather service answered HTTP 503.")
+
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", failing)
+    with caplog.at_level("DEBUG", logger="hearthmage.weather"):
+        appmod._weather_cycle(0.0)
+        clock[0] += 1800
+        appmod._weather_cycle(0.0)  # inside the hour: not logged again
+        clock[0] += 1800
+        monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: {7200: float("nan")})
+        appmod._weather_cycle(0.0)  # a bad value never crashes the loop
+    records = [r for r in caplog.records if r.name == "hearthmage.weather"]
+    assert [r.levelname for r in records] == ["WARNING", "WARNING"]
+    assert records[0].getMessage() == "Outdoor temperature not updated: The weather service answered HTTP 503."
+    assert "ValueError" in records[1].getMessage()
+    assert appmod.history.outdoor_series() == {}
+
+
+def test_history_page_draws_the_outdoor_temperature(client: TestClient, tmp_path, monkeypatch):
+    import time
+
+    appmod = _with_history(tmp_path, monkeypatch)
+    now = time.time()
+    for i in range(6):
+        appmod.history.record_temp("1", 19.0 + i * 0.2, 21.0, ts=now - 3000 + i * 300)
+    hour = int(now // 3600) * 3600
+    appmod.history.record_outdoor({hour - 3 * 3600: 2.0, hour - 2 * 3600: 3.0, hour - 3600: 4.0})
+    for back in (3, 2):  # whole days ago, for the 30-day chart
+        appmod.history.record_temp("1", 16.0, 18.0, ts=now - back * 86400)
+        appmod.history.record_temp("1", 17.0, 18.0, ts=now - back * 86400 + 60)
+        appmod.history.record_outdoor({hour - back * 86400: 6.0, hour - back * 86400 + 3600: 8.0})
+    resp = client.get("/history")
+    day = resp.text.split("Last 24 hours")[1].split("</figure>")[0]
+    assert day.count('class="chart-outdoor"') == 1
+    assert day.count('class="chart-room"') == 1 and day.count('class="chart-target"') == 1
+    assert "outdoor temperature" in day  # in the chart's text alternative
+    assert "<span>21.0&deg;</span><span>2.0&deg;</span>" in day  # the scale takes it in
+    month = resp.text.split("Last 30 days")[1].split("</figure>")[0]
+    assert month.count('class="chart-outdoor"') == 1  # daily means: 7.0, 7.0 and today's
+    legend = resp.text.split('class="chart-legend"')[1].split("</p>")[0]
+    assert "Outdoor" in legend
+
+
+def test_history_page_without_outdoor_data_has_no_outdoor_line(client: TestClient, tmp_path, monkeypatch):
+    import time
+
+    appmod = _with_history(tmp_path, monkeypatch)
+    now = time.time()
+    for i in range(6):
+        appmod.history.record_temp("1", 19.0, 21.0, ts=now - 3000 + i * 300)
+    resp = client.get("/history")
+    assert "chart-outdoor" not in resp.text
+
+
+def test_chart_draws_outdoor_on_the_same_scale_and_breaks_at_gaps():
+    import hearthmage.app as appmod
+
+    points = [{"ts": 0, "current": 18.0, "setpoint": None}, {"ts": 3600, "current": 20.0, "setpoint": None}]
+    outdoor = {0: 10.0, 3600: 12.0, 4 * 3600: 11.0, 5 * 3600: 11.5, 9 * 3600: 0.0}
+    chart = appmod._chart(points, 0, 7200, 300, outdoor)
+    assert (chart["lo"], chart["hi"]) == (10.0, 20.0)  # values outside the window are left out
+    assert chart["outdoor"] == ["4.0,92.0 160.0,74.4"]
+    wide = appmod._chart(points, 0, 6 * 3600, 300, outdoor)
+    assert len(wide["outdoor"]) == 2  # the missing hours break the line
+    assert appmod._chart(points, 0, 7200, 300)["outdoor"] == []
+
+
+def _rough_model():
+    from hearthmage.thermal import RoomModel
+
+    # Full power holds the room 8 C above a 14 C baseline: holding 20 C needs
+    # 75% duty, 19 C needs 62.5%.
+    return RoomModel(warm_rate=2.0, tau_hours=4.0, confidence="rough",
+                     warm_episodes=5, cool_episodes=4, baseline=14.0)
+
+
+def test_energy_page_with_a_learned_model_counts_holding_the_target(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_price(0.5)
+    appmod.settings.set_zone_watts({"1": "2000"})
+    # Three days sat at its 20 C target, never below it: enough log for a
+    # weekly figure (advice.MIN_LOG_DAYS).
+    _held(appmod, "1", 5, 72, closed=True)
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), _rough_model())})
+    resp = client.get("/energy")
+    assert resp.status_code == 200
+    # 72 h at 75% duty = 54 full-power hours, 108 kWh at 2000 W, 54.00 at 0.5.
+    assert "7 days 54.0&nbsp;h" in resp.text
+    assert "(about 108.0&nbsp;kWh, 54.00)" in resp.text
+    assert ("Time at full power to warm the room and hold its target, learned\n"
+            "        from this room&rsquo;s history (a rough fit so far).") in resp.text
+    assert "Daily (hours at full power)" in resp.text
+    assert "not a meter reading" in resp.text
+    save = resp.text.split("Ways to save</h3>")[1].split("</ul>")[0]
+    # One degree less saves 12.5% duty over those 72 hours: 9 h, so 21 h over
+    # a week, 42 kWh, 21.00.
+    assert "Holding 20&nbsp;C one degree lower" in save
+    assert "would save roughly 42.0&nbsp;kWh a\n            week (21.00)." in save
+    assert "roughly\n            335&nbsp;minutes to reach 20&nbsp;C" in save  # preheat from 14 C
+    assert "roughly 45&nbsp;minutes" in save  # coast down 1 C
+    advice = save[save.index("Turn it down one degree"):save.index("before you leave the room")]
+    assert "about" not in advice  # a rough model says "roughly" (patterns around it may say "about")
+    assert save.index("Turn it down one degree") < save.index("Start heating later") < save.index("Stop heating earlier")
+
+
+def test_energy_advice_without_power_gives_a_share_of_the_heating(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    _held(appmod, "1", 5, 72, closed=True)
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), _rough_model())})
+    save = client.get("/energy").text.split("Ways to save</h3>")[1].split("</ul>")[0]
+    assert "cut this\n            room&rsquo;s heating by roughly 17%" in save  # 0.125 / 0.75
+    assert "kWh" in save and 'href="#power"' in save
+
+
+def test_energy_page_before_the_first_fit_says_it_is_learning(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    _held(appmod, "1", 1, 4)
+    _heated(appmod, "1", 2, 60)
+    resp = client.get("/energy")
+    # The figure is time below target, holds included: never "warm-up only".
+    assert ("Learning this room from its history. Until then this is\n"
+            "        the time the room was below its target, holding it included.") in resp.text
+    assert "warm-up time only" not in resp.text.lower()
+    assert "7 days 1.0&nbsp;h" in resp.text  # time below target only
+    assert "Daily (hours below target)" in resp.text
+    assert "Ways to save" not in resp.text  # nothing to say: no empty heading
+
+
+def test_energy_page_without_a_usable_model_falls_back_to_time_below_target(client: TestClient, tmp_path, monkeypatch):
+    from hearthmage.thermal import NO_MODEL
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_zone_watts({"1": "2000"})
+    _held(appmod, "1", 1, 4)
+    _heated(appmod, "1", 2, 60)
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), NO_MODEL)})
+    resp = client.get("/energy")
+    assert ("Time the room was below its target, holding it included, until\n"
+            "        the app has learned this room.") in resp.text
+    assert "warm-up time only" not in resp.text.lower()
+    assert "7 days 1.0&nbsp;h" in resp.text and "(about 2.0&nbsp;kWh)" in resp.text
+    assert "Ways to save" not in resp.text
+
+
+def test_energy_page_shows_a_warning_pattern(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    for back in (1, 2, 3):  # three days stuck 5 C under a 20 C target for 3 hours
+        _held(appmod, "1", back, 3, temp=15.0, target=20.0)
+    save = client.get("/energy").text.split("Ways to save</h3>")[1].split("</ul>")[0]
+    assert '<li class="save-warn"><strong>Room does not reach its target.</strong>' in save
+    assert "about 5.0 C below its target" in save
+
+
+def test_energy_page_starts_a_background_fit_and_uses_it(client: TestClient, tmp_path, monkeypatch):
+    import time
+
+    from hearthmage.thermal import RoomModel
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_start_background", True)
+    monkeypatch.setattr(appmod, "_fit_running", False)
+    seen = []
+
+    def fake_fit(points, outdoor=None):
+        seen.append((list(points), outdoor))
+        return _rough_model()
+
+    monkeypatch.setattr(appmod, "fit_room", fake_fit)
+    appmod.history.record_temp("1", 18.0, 20.0, ts=time.time() - 600)
+    appmod.history.record_outdoor({int(time.time() // 3600) * 3600 - 3600: 5.0})
+    client.get("/energy")  # answers at once; the fit runs beside it
+    for _ in range(100):
+        if appmod._room_model("1") is not None:
+            break
+        time.sleep(0.02)
+    assert isinstance(appmod._room_model("1"), RoomModel)
+    assert len(seen) == 1 and seen[0][0][0][1:] == (18.0, 20.0) and len(seen[0][1]) == 1
+    client.get("/energy")
+    time.sleep(0.05)
+    assert len(seen) == 1  # fitted less than six hours ago: not again

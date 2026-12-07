@@ -28,6 +28,8 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
+from hearthmage import weather
+from hearthmage.advice import room_advice
 from hearthmage.atomicio import remove_stale_temp_files
 from hearthmage.auth import (
     IDLE_SECONDS,
@@ -46,6 +48,8 @@ from hearthmage.fake_client import FakeHearthClient
 from hearthmage.history import HistoryStore
 from hearthmage.lan import LAN_SUFFIXES, AddressRejected, host_name, is_ip_literal
 from hearthmage.holiday_store import HolidayStore
+from hearthmage.patterns import WINDOW_DAYS as _PATTERN_DAYS
+from hearthmage.patterns import find_patterns
 from hearthmage.schedule import (
     DAY_MINUTES,
     MAX_BLOCKS,
@@ -63,6 +67,7 @@ from hearthmage.settings import (
     parse_port,
 )
 from hearthmage.sync_store import SyncStore
+from hearthmage.thermal import NO_MODEL, RoomModel, fit_room, heating_hours
 from hearthmage.waste import WasteDetector, status_diff
 
 BASE_DIR = Path(__file__).parent
@@ -103,6 +108,7 @@ async def _lifespan(_app: FastAPI):
         logging.getLogger("hearthmage.app").info("removed %d leftover temp file(s)", removed)
     if settings.auth_enabled:
         _sessions()  # load now: seeds the throttle's known addresses
+    _start_weather_loop()  # only with a location set (and never in fake mode)
     yield
 
 
@@ -1135,6 +1141,7 @@ def _settings_response(
                 None if settings.mqtt_host_on_lan
                 else _off_lan_broker_warning(settings.mqtt_config()["host"])
             ),
+            **_location_view(),
             **form,
         },
         status_code=status_code,
@@ -1285,6 +1292,49 @@ async def save_names(request: Request) -> Response:
     return RedirectResponse("/settings", status_code=303)
 
 
+def _location_view() -> dict:
+    """Template context for the outdoor temperature section: the stored
+    location and the newest outdoor reading, if any."""
+    location = settings.location
+    latest = history.latest_outdoor_hour() if location is not None else None
+    outdoor_now = None
+    if latest is not None:
+        temp = history.outdoor_series(latest).get(latest)
+        if temp is not None:
+            outdoor_now = {"temp": temp, "when": f"{datetime.fromtimestamp(latest):%a %d %b, %H:%M}"}
+    return {
+        "latitude_input": "" if location is None else f"{location[0]:g}",
+        "longitude_input": "" if location is None else f"{location[1]:g}",
+        "location_set": location is not None,
+        "outdoor_now": outdoor_now,
+    }
+
+
+@app.post("/settings/location")
+def save_location(request: Request, latitude: str = Form(""), longitude: str = Form("")) -> Response:
+    """Set or clear (both blank) the location for the outdoor temperature.
+    Str, then checked: a stray value must not 422."""
+    before = settings.location
+    try:
+        settings.set_location(latitude, longitude)
+    except InvalidSetting as exc:
+        # Nothing was saved. Show what was typed and mark the field.
+        return _settings_response(
+            request,
+            {
+                "latitude_input": latitude.strip(),
+                "longitude_input": longitude.strip(),
+                f"{exc.field}_error": str(exc),
+                "focus": exc.field,
+            },
+            status_code=400,
+        )
+    _forget_outdoor_if_moved(before)
+    _weather_wake.set()  # a running loop fetches for the new place now, or stops
+    _start_weather_loop()
+    return RedirectResponse("/settings#outdoor", status_code=303)
+
+
 # ---- manufacturer cloud reporting ----------------------------------------
 
 
@@ -1385,12 +1435,14 @@ def _restore_upload(raw: bytes) -> str | None:
 async def import_backup(request: Request, backup: UploadFile = File(...)) -> Response:
     """Restore a previously exported bundle, then reload the live stores."""
     raw = await _read_capped(backup, _MAX_IMPORT_BYTES)
+    location_before = settings.location
     if raw is None:
         error = _IMPORT_TOO_LARGE
     else:
         error = await run_in_threadpool(_restore_upload, raw)
     if error:
         return await run_in_threadpool(_settings_response, request, {"import_error": error}, 400)
+    await run_in_threadpool(_forget_outdoor_if_moved, location_before)
     # Drop the client so the next request rebuilds it against the (possibly new) hub.
     _drop_client()
     # The restored schedules are now the source of truth: queue every zone for
@@ -1398,7 +1450,176 @@ async def import_backup(request: Request, backup: UploadFile = File(...)) -> Res
     for zone in schedules.zone_ids():
         sync.set(zone, "pending")
     _retry_wake.set()
+    _weather_wake.set()  # the restored location (or none) takes effect now
+    _start_weather_loop()
     return RedirectResponse("/settings", status_code=303)
+
+
+# ---- outdoor temperature and room models --------------------------------
+
+# Both run in background threads, never in a request. tests/conftest.py turns
+# this off, so no test starts them by accident; a test that wants one sets it.
+_start_background = True
+
+_weather_log = logging.getLogger("hearthmage.weather")
+_WEATHER_EVERY = 3600.0  # seconds between fetches
+_WEATHER_MIN_GAP = 60.0  # a burst of location saves costs one fetch a minute at most
+_WEATHER_BACKFILL_DAYS = 30  # first fetch, or after more than a day without one
+_WEATHER_TOPUP_DAYS = 2
+_WEATHER_WARN_EVERY = 3600.0
+_weather_wake = threading.Event()  # set to fetch now (the location changed)
+_weather_lock = threading.Lock()
+# Held while storing a fetch (after checking it is still for the current
+# place) and while dropping the old place's temperatures, so a fetch that
+# ran across a move can never land after the drop.
+_outdoor_lock = threading.Lock()
+_weather_started = False
+_weather_warned_at: float | None = None  # monotonic; only the weather thread touches it
+
+
+def _start_weather_loop() -> None:
+    """Start the hourly outdoor temperature thread once, and only with a
+    location set and a real hub (not fake mode). This is the app's one call
+    to the internet (weather.py); without a location nothing is sent."""
+    global _weather_started
+    if not _start_background or settings.use_fake or settings.location is None:
+        return
+    with _weather_lock:
+        if _weather_started:
+            return
+        _weather_started = True
+    threading.Thread(target=_weather_loop, name="weather", daemon=True).start()
+
+
+def _fetch_weather(now: float) -> None:
+    """One fetch for the current location into the history database. The
+    first one (or one after a day without) backfills a month for the room
+    models; later ones top up the last few days. No location: nothing."""
+    location = settings.location
+    if location is None or settings.use_fake:
+        return
+    latest = history.latest_outdoor_hour()
+    # The stored hours may be for another place: the config can change without
+    # the form (a hand edit, a restored file). Then this is a first fetch.
+    moved = history.outdoor_place() not in (None, location)
+    stale = moved or latest is None or now - latest > 86400
+    days = _WEATHER_BACKFILL_DAYS if stale else _WEATHER_TOPUP_DAYS
+    temps = weather.fetch_outdoor(location[0], location[1], days)
+    with _outdoor_lock:
+        if not temps or settings.location != location:  # moved while it ran
+            return
+        moved = history.outdoor_place() not in (None, location)
+        history.record_outdoor(temps, place=location)  # drops another place's hours
+    if moved:
+        with _models_lock:
+            _models.clear()  # they were fitted on the old place's temperatures
+
+
+def _forget_outdoor_if_moved(before: tuple[float, float] | None) -> None:
+    """Outdoor temperatures belong to one place. When a location other than
+    the one they were fetched for (or, if that is not recorded, other than
+    ``before``) is now set, drop the stored ones and the models fitted on
+    them, so no model or chart mixes two places; the next fetch then
+    backfills a month for the new place. Clearing the location keeps them:
+    they still describe this house, and saving it again keeps them too."""
+    with _outdoor_lock:
+        after = settings.location
+        if after is None:
+            return
+        stored_for = history.outdoor_place()
+        if after == (before if stored_for is None else stored_for):
+            return
+        history.clear_outdoor()
+    with _models_lock:
+        _models.clear()
+
+
+def _weather_cycle(now: float) -> None:
+    """One fetch that never raises: a failure is a WARNING at most once an
+    hour, with weather.py's short message (never the reply body)."""
+    global _weather_warned_at
+    try:
+        _fetch_weather(now)
+        return
+    except weather.WeatherError as exc:
+        message = str(exc)
+    except Exception as exc:  # noqa: BLE001 - the loop must keep running
+        message = f"storing it failed ({type(exc).__name__})"
+    tick = _monotonic()
+    if _weather_warned_at is None or tick - _weather_warned_at >= _WEATHER_WARN_EVERY:
+        _weather_warned_at = tick
+        _weather_log.warning("Outdoor temperature not updated: %s", message)
+
+
+def _weather_loop() -> None:
+    while True:
+        _weather_cycle(time.time())
+        time.sleep(_WEATHER_MIN_GAP)
+        _weather_wake.wait(_WEATHER_EVERY - _WEATHER_MIN_GAP)
+        _weather_wake.clear()
+
+
+_FIT_DAYS = 30  # history a room model learns from
+_FIT_BUCKET = 600  # seconds per point it learns from
+_FIT_EVERY = 6 * 3600.0  # a zone's model is refitted at most this often
+_models: dict[str, tuple[float, RoomModel]] = {}  # zone -> (monotonic fit time, model)
+_models_lock = threading.Lock()  # guards _models and _fit_running
+_fit_running = False
+_fit_log = logging.getLogger("hearthmage.thermal")
+
+
+def _room_model(zone: str) -> RoomModel | None:
+    """The zone's learned model, or None while the first fit is pending."""
+    with _models_lock:
+        entry = _models.get(zone)
+    return entry[1] if entry is not None else None
+
+
+def _fit_zone(store: HistoryStore, zone: str, now: float) -> RoomModel:
+    """Fit one zone's model from its last month of readings (and the outdoor
+    temperature, where there is some). A failure gives no model."""
+    since = now - _FIT_DAYS * 86400
+    try:
+        points = [(p["ts"], p["current"], p["setpoint"]) for p in store.temp_buckets(zone, since, _FIT_BUCKET)]
+        return fit_room(points, store.outdoor_series(since) or None)
+    except Exception:  # noqa: BLE001 - a bad fit must not stop the others
+        _fit_log.exception("fitting zone %s failed", zone)
+        return NO_MODEL
+
+
+def _start_fits(zones: list[str]) -> None:
+    """Fit, in one background thread, every zone with no model yet or one
+    older than _FIT_EVERY. Pages never wait for it: they show what is cached."""
+    global _fit_running
+    if not _start_background:
+        return
+    tick = _monotonic()
+    with _models_lock:
+        if _fit_running:
+            return
+        stale = [z for z in zones if z not in _models or tick - _models[z][0] >= _FIT_EVERY]
+        if not stale:
+            return
+        _fit_running = True
+    store = history  # the store as of now, for the whole run
+
+    def run() -> None:
+        global _fit_running
+        try:
+            for zone in stale:
+                model = _fit_zone(store, zone, time.time())
+                with _models_lock:
+                    _models[zone] = (_monotonic(), model)
+        finally:
+            with _models_lock:
+                _fit_running = False
+
+    try:
+        threading.Thread(target=run, name="thermal-fit", daemon=True).start()
+    except BaseException:
+        with _models_lock:
+            _fit_running = False
+        raise
 
 
 # ---- history ------------------------------------------------------------
@@ -1407,7 +1628,10 @@ async def import_backup(request: Request, backup: UploadFile = File(...)) -> Res
 _CHART_W, _CHART_H, _CHART_PAD = 320, 96, 4  # the charts' SVG viewBox
 
 
-def _chart(points: list[dict], start: float, end: float, bucket: float) -> dict | None:
+def _chart(
+    points: list[dict], start: float, end: float, bucket: float,
+    outdoor: dict | None = None, outdoor_step: float = 3600,
+) -> dict | None:
     """SVG polylines for a zone's room temperature and target between ``start``
     and ``end`` (epoch seconds), on one temperature scale.
 
@@ -1417,10 +1641,15 @@ def _chart(points: list[dict], start: float, end: float, bucket: float) -> dict 
     or has no target. Points that also carry ``low`` and ``high`` get a band
     (an SVG polygon per stretch of the room line) between the two. None when
     there are fewer than two points to join.
+
+    ``outdoor`` maps a timestamp to the outdoor temperature, one per
+    ``outdoor_step`` seconds; it is a third line on the same scale, broken
+    where values are missing.
     """
     pts = [p for p in points if p["current"] is not None and start <= p["ts"] <= end]
     if len(pts) < 2 or end <= start:
         return None
+    outside = sorted((ts, t) for ts, t in (outdoor or {}).items() if start <= ts <= end)
 
     def target(p: dict) -> float | None:
         sp = p["setpoint"]
@@ -1430,6 +1659,7 @@ def _chart(points: list[dict], start: float, end: float, bucket: float) -> dict 
     banded = all(p.get("low") is not None and p.get("high") is not None for p in pts)
     if banded:
         values += [p["low"] for p in pts] + [p["high"] for p in pts]
+    values += [t for _, t in outside]
     lo, hi = min(values), max(values)
     if hi - lo < 1.0:  # a flat day should look flat, not fill the chart with noise
         lo, hi = (lo + hi) / 2 - 0.5, (lo + hi) / 2 + 0.5
@@ -1458,10 +1688,18 @@ def _chart(points: list[dict], start: float, end: float, bucket: float) -> dict 
                 goal.append([])
             goal[-1] += [xy(p["ts"], t), xy(p["ts"] + bucket, t)]
         prev_ts, prev_target = p["ts"], t
+    out: list[list[str]] = []
+    prev_ts = None
+    for ts, t in outside:
+        if prev_ts is None or ts - prev_ts > 1.5 * outdoor_step:
+            out.append([])
+        out[-1].append(xy(ts, t))
+        prev_ts = ts
     return {
         "room": [" ".join(seg) for seg in room if len(seg) > 1],
         "target": [" ".join(seg) for seg in goal],
         "band": [" ".join(up + low[::-1]) for up, low in bands if len(up) > 1],
+        "outdoor": [" ".join(seg) for seg in out if len(seg) > 1],
         "lo": lo,
         "hi": hi,
     }
@@ -1530,12 +1768,26 @@ def _by_day(hourly: list[dict]) -> dict[date, dict]:
     return days
 
 
+def _outdoor_by_day(outdoor: dict[int, float]) -> dict[float, float]:
+    """Hourly outdoor temperatures averaged into local calendar days, keyed by
+    the day's start (epoch seconds), like the 30-day chart's points."""
+    days: dict[date, list[float]] = {}
+    for hour, temp in outdoor.items():
+        days.setdefault(datetime.fromtimestamp(hour).date(), []).append(temp)
+    return {
+        datetime.combine(day, datetime.min.time()).timestamp(): sum(temps) / len(temps)
+        for day, temps in days.items()
+    }
+
+
 @app.get("/history", response_class=HTMLResponse)
 def history_page(request: Request, client: HearthClient = Depends(get_client)) -> HTMLResponse:
     rooms, error = _safe_rooms(client)
     now = datetime.now(timezone.utc).timestamp()
     day_start, month_start = now - 86400, now - _MONTH_DAYS * 86400
     history.roll_up()  # so the 30-day chart reaches the current hour
+    outdoor = history.outdoor_series(month_start - 86400)
+    outdoor_days = _outdoor_by_day(outdoor)
     zones = []
     for room in rooms:
         day = history.temp_buckets(room.id, day_start, _DAY_BUCKET)
@@ -1548,8 +1800,8 @@ def history_page(request: Request, client: HearthClient = Depends(get_client)) -
             {
                 "id": room.id,
                 "name": room.name,
-                "day": _chart(day, day_start, now, _DAY_BUCKET),
-                "month": _chart(month, month_start - 86400, now, 86400),
+                "day": _chart(day, day_start, now, _DAY_BUCKET, outdoor),
+                "month": _chart(month, month_start - 86400, now, 86400, outdoor_days, 86400),
                 "latest": currents[-1] if currents else None,
                 "low": min(currents) if currents else None,
                 "high": max(currents) if currents else None,
@@ -1558,8 +1810,9 @@ def history_page(request: Request, client: HearthClient = Depends(get_client)) -
                 "waste": _waste_view(room.id),
             }
         )
+    has_outdoor = any(c and c["outdoor"] for z in zones for c in (z["day"], z["month"]))
     return templates.TemplateResponse(
-        request, "history.html", {"zones": zones, "error": error}
+        request, "history.html", {"zones": zones, "error": error, "has_outdoor": has_outdoor}
     )
 
 
@@ -1808,12 +2061,28 @@ def _month_back(day: date, months: int) -> date:
     return date(index // 12, index % 12 + 1, 1)
 
 
-def _zone_heating_view(room, price: float, watts: int | None, today: date) -> dict:
-    """Estimated heating for one zone: hours the room was below its target, per
-    day and per month (newest first), and kWh and cost when its power is set."""
+def _zone_heating_view(
+    room, price: float, watts: int | None, today: date,
+    model: RoomModel | None = None, outdoor: dict | None = None,
+) -> dict:
+    """Estimated heating for one zone per day and per month (newest first),
+    and kWh and cost when its power is set. With a learned ``model`` (good or
+    rough) the hours are full-power equivalent hours, holding the target
+    included (thermal.heating_hours); otherwise they are the hours the room
+    was below its target. ``method`` says which: "model", "learning" (no fit
+    yet) or "time" (the fit found too little to go on)."""
     months = [_month_back(today, back) for back in range(_HEAT_MONTHS)]
     since = datetime.combine(months[-1], datetime.min.time()).timestamp()
-    by_day = _by_day(history.hourly_series(room.id, since))
+    rows = history.hourly_series(room.id, since)
+    method = "learning" if model is None else "time"
+    if model is not None and model.confidence in ("good", "rough"):
+        try:
+            estimate = heating_hours(model, rows, outdoor)
+            rows = [{**row, "heat_seconds": e["seconds"]} for row, e in zip(rows, estimate)]
+            method = "model"
+        except Exception:  # noqa: BLE001 - fall back to time below target
+            _fit_log.exception("heating estimate failed for zone %s", room.id)
+    by_day = _by_day(rows)
     days = [by_day.get(today - timedelta(days=back), {}).get("heat_seconds", 0.0) / 3600
             for back in range(_HEAT_DAYS)]
     month_hours = [
@@ -1822,6 +2091,8 @@ def _zone_heating_view(room, price: float, watts: int | None, today: date) -> di
     ]
     view = {
         "has_history": bool(by_day),
+        "method": method,
+        "rough": method == "model" and model.confidence == "rough",
         "watts": watts,
         "days": days,
         "months": month_hours,
@@ -1835,6 +2106,26 @@ def _zone_heating_view(room, price: float, watts: int | None, today: date) -> di
         view["today_cost"] = cost(view["today_kwh"], price)
         view["week_cost"] = cost(view["week_kwh"], price)
     return view
+
+
+def _zone_savings_view(
+    room, model: RoomModel | None, watts: int | None, price: float, outdoor: dict | None, now: float,
+) -> dict:
+    """"Ways to save" for one zone: patterns in its last two weeks
+    (patterns.py), warnings first, and advice from its learned model
+    (advice.py). Empty lists when nothing applies."""
+    try:
+        rows = history.hourly_series(room.id, now - _PATTERN_DAYS * 86400)
+        flags = find_patterns(rows, now, datetime.fromtimestamp)
+        advice = [] if model is None else room_advice(model, rows, watts, price or None, outdoor, now=now)
+    except Exception:  # noqa: BLE001 - advice must not take the energy page down
+        _fit_log.exception("savings advice failed for zone %s", room.id)
+        flags, advice = [], []
+    return {
+        "warnings": [p for p in flags if p.severity == "warn"],
+        "advice": advice,
+        "notes": [p for p in flags if p.severity != "warn"],
+    }
 
 
 @app.get("/energy", response_class=HTMLResponse)
@@ -1857,11 +2148,18 @@ def _energy_response(
     price = settings.price_per_kwh
     watts = settings.zone_watts
     today = date.today()
+    now = datetime.now(timezone.utc).timestamp()
     history.roll_up()  # heating time up to the current hour
-    zones = [
-        {**_zone_energy_view(r, price), "heating": _zone_heating_view(r, price, watts.get(r.id), today)}
-        for r in rooms
-    ]
+    outdoor = history.outdoor_series(now - 200 * 86400) or None  # covers the monthly bars
+    _start_fits([r.id for r in rooms])  # background: this page shows what is cached
+    zones = []
+    for r in rooms:
+        model = _room_model(r.id)
+        zones.append({
+            **_zone_energy_view(r, price),
+            "heating": _zone_heating_view(r, price, watts.get(r.id), today, model, outdoor),
+            "savings": _zone_savings_view(r, model, watts.get(r.id), price, outdoor, now),
+        })
     powered = [z["heating"] for z in zones if z["heating"]["watts"]]
     est_today = sum(h["today_kwh"] for h in powered)
     est_week = sum(h["week_kwh"] for h in powered)

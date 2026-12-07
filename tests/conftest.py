@@ -23,6 +23,17 @@ def _fresh_history(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(appmod, "history", HistoryStore(str(path)))
 
 
+@pytest.fixture(autouse=True)
+def _no_background_learning(monkeypatch):
+    """The outdoor temperature fetch and the room model fits run in background
+    threads; no test starts one unless it sets ``_start_background`` itself.
+    Every test also gets an empty model cache."""
+    import hearthmage.app as appmod
+
+    monkeypatch.setattr(appmod, "_start_background", False)
+    monkeypatch.setattr(appmod, "_models", {})
+
+
 def _is_local_address(address):
     """True for a Unix socket path or a loopback IP (127.0.0.0/8, ::1)."""
     import ipaddress

@@ -2,7 +2,8 @@
 
 HearthMage is a web app for controlling Farho Nexho NT / ELKAtherm electric
 radiators from your phone or computer. It talks to your heating hub directly
-over your home network, with no cloud account and nothing leaving the house.
+over your home network, with no cloud account and nothing leaving the house
+(unless you set a location for the outdoor temperature; see Settings).
 
 This manual walks through everyday use. For installing and running the app, see
 the [README](../README.md).
@@ -216,6 +217,16 @@ electricity each radiator has used.
 Set your electricity price in **Unit price** — enter your price per kWh and tap
 **Save price**. All the cost estimates use it.
 
+Rooms whose radiators do not report energy get an estimate from their
+temperature history instead. Once HearthMage has learned how a room warms and
+cools, the estimate is the time at full power needed to warm the room and hold
+its target; until then it is the time the room was below its target, holding it
+included. Each room says
+which. **Ways to save** lists what the history suggests for that room, such as
+what one degree lower would save, how long the room takes to warm up, or a room
+that never reaches its target. Figures marked "roughly" come from a model that
+is still learning.
+
 Energy figures come from the radiators themselves and update in the background as
 each radiator wakes up, so a room may briefly show "No energy reading yet" or a
 figure that lags. It catches up on its own.
@@ -261,6 +272,13 @@ tap **Save names**. Leave a name blank to reset it to "Zone N".
 **Home Assistant (MQTT).** Connects HearthMage to Home Assistant so your
 radiators appear there as thermostats. See [Home Assistant](#home-assistant)
 below. If you leave the broker host blank, the bridge stays off.
+
+**Outdoor temperature** (optional). Enter your latitude and longitude and tap
+**Save location** to have HearthMage fetch the outdoor temperature once an hour
+from api.open-meteo.com over HTTPS. Only the location, rounded to about 10 km,
+is sent. It sharpens the heating estimates and adds an outdoor line to the
+History charts. Clear both fields and save to stop; HearthMage then sends
+nothing outside your network.
 
 **Signed-in devices** (only when a password is set). Lists every browser that
 is signed in: its name (like "Firefox on macOS"), its approximate network

@@ -72,14 +72,51 @@
       <p class="panel-note muted">Set each room&rsquo;s <a href="#power">radiator power</a>
         below to turn heating time into kWh and cost.</p>
       {% endif %}
-      <p class="hint">Heating time is how long a room was below its target. The kWh and cost
-        figures assume the radiator ran at full power for all of that time and none of the
-        rest, so treat them as a rough guide for comparing rooms and days, not a meter reading.</p>
+      <p class="hint">The radiators do not report what they use, so these are estimates.
+        Once HearthMage has learned a room from its temperature history, its heating time is
+        the time at full power the radiator needed, both to warm the room and to hold it at
+        its target. Until then it is only the time the room was below its target. The kWh
+        and cost figures multiply that time by the radiator power, so treat them as a rough
+        guide for comparing rooms and days, not a meter reading.</p>
     </section>
 
     {% for z in zones %}
     <section class="panel">
       <h2 class="panel-title">{{ z.name }}</h2>
+      {% set sv = z.savings %}
+      {% if sv.warnings or sv.advice or sv.notes %}
+      <h3 class="est-title">Ways to save</h3>
+      <ul class="save-list" aria-label="Ways to save in {{ z.name }}">
+        {% for p in sv.warnings %}
+        <li class="save-warn"><strong>{{ p.title }}.</strong> {{ p.detail }}</li>
+        {% endfor %}
+        {% for a in sv.advice %}
+        {% set about = 'roughly' if a.rough else 'about' %}
+        <li><strong>{{ a.title }}.</strong>
+          {% if a.kind == 'degree_lower' %}
+          {% if a.kwh_per_week is not none %}Holding {{ '%g'|format(a.target) }}&nbsp;C one degree lower
+            would save {{ about }} {{ '%.1f'|format(a.kwh_per_week) }}&nbsp;kWh a
+            week{% if a.cost_per_week is not none %} ({{ '%.2f'|format(a.cost_per_week) }}){% endif %}.
+          {% else %}Holding {{ '%g'|format(a.target) }}&nbsp;C one degree lower would cut this
+            room&rsquo;s heating by {{ about }} {{ a.percent }}%. Set its
+            <a href="#power">radiator power</a> to see this in kWh.{% endif %}
+          {% elif a.kind == 'preheat' %}From its usual unheated level the room takes {{ about }}
+            {{ a.minutes }}&nbsp;minutes to reach {{ '%g'|format(a.target) }}&nbsp;C. Start the
+            schedule that long before you need the room, not earlier.
+          {% elif a.kind == 'coast' %}Once heating stops, the room stays within 1&nbsp;C of
+            {{ '%g'|format(a.target) }}&nbsp;C for {{ about }} {{ a.minutes }}&nbsp;minutes. The
+            schedule can stop heating that long before you leave the room.
+          {% else %}{{ a.detail }}{% endif %}</li>
+        {% endfor %}
+        {% for p in sv.notes %}
+        <li><strong>{{ p.title }}.</strong> {{ p.detail }}</li>
+        {% endfor %}
+      </ul>
+      {% if sv.advice and sv.advice[0].rough %}
+      <p class="hint">Learned from this room&rsquo;s history so far; the figures will firm up
+        as it collects more.</p>
+      {% endif %}
+      {% endif %}
       {% if not z.has_data %}
       <p class="panel-note muted">This radiator hasn&rsquo;t reported energy use.</p>
       {% else %}
@@ -132,9 +169,14 @@
         7 days {{ '%.1f'|format(h.week_hours) }}&nbsp;h
         {% if h.watts %}(about {{ '%.1f'|format(h.week_kwh) }}&nbsp;kWh{% if price %}, {{ '%.2f'|format(h.week_cost) }}{% endif %}){% endif %}
         {% if h.watts %}<span class="sep" aria-hidden="true">&middot;</span> {{ h.watts }}&nbsp;W{% endif %}</p>
+      <p class="hint">{% if h.method == 'model' %}Time at full power to warm the room and hold its target, learned
+        from this room&rsquo;s history{% if h.rough %} (a rough fit so far){% endif %}.{% elif h.method == 'learning' %}Learning this room from its history. Until then this is
+        the time the room was below its target, holding it included.{% else %}Time the room was below its target, holding it included, until
+        the app has learned this room.{% endif %}</p>
 
+      {% set unit = 'hours at full power' if h.method == 'model' else 'hours below target' %}
       {% set hday_max = (h.days | max) or 1 %}
-      <h4 class="panel-note">Daily (hours below target)</h4>
+      <h4 class="panel-note">Daily ({{ unit }})</h4>
       <ul class="bars" aria-label="Daily heating hours for {{ z.name }}">
         {% for hours in h.days %}
         <li class="bar-row">
@@ -146,7 +188,7 @@
       </ul>
 
       {% set hmon_max = (h.months | max) or 1 %}
-      <h4 class="panel-note">Monthly (hours below target)</h4>
+      <h4 class="panel-note">Monthly ({{ unit }})</h4>
       <ul class="bars" aria-label="Monthly heating hours for {{ z.name }}">
         {% for hours in h.months %}
         <li class="bar-row">

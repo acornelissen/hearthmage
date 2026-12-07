@@ -189,6 +189,49 @@
       {% endif %}
     </section>
 
+    <section class="panel" id="outdoor">
+      <h2 class="panel-title">Outdoor temperature</h2>
+      <p class="panel-note">Optional. With a location set, HearthMage asks
+        api.open-meteo.com once an hour, over HTTPS, for the outdoor temperature at that
+        location rounded to about 10&nbsp;km (one decimal place). Nothing else is sent. The
+        outdoor temperature sharpens the heating estimates and is drawn on the History page.
+        Leave both fields blank to keep HearthMage fully offline.</p>
+      <form method="post" action="/settings/location">
+        <div class="field-grid">
+          <div class="field">
+            <label class="field-label" for="latitude">Latitude</label>
+            <input class="field-input" id="latitude" name="latitude" type="number"
+                   step="any" min="-90" max="90" placeholder="52.1" autocomplete="off"
+                   value="{{ latitude_input }}"
+                   {% if latitude_error %}aria-invalid="true" aria-describedby="latitude_error"{% endif %}
+                   {% if focus == 'latitude' %}autofocus{% endif %}>
+            {% if latitude_error %}
+            <p class="error" id="latitude_error" role="alert">{{ latitude_error }}</p>
+            {% endif %}
+          </div>
+          <div class="field">
+            <label class="field-label" for="longitude">Longitude</label>
+            <input class="field-input" id="longitude" name="longitude" type="number"
+                   step="any" min="-180" max="180" placeholder="5.1" autocomplete="off"
+                   value="{{ longitude_input }}"
+                   {% if longitude_error %}aria-invalid="true" aria-describedby="longitude_error"{% endif %}
+                   {% if focus == 'longitude' %}autofocus{% endif %}>
+            {% if longitude_error %}
+            <p class="error" id="longitude_error" role="alert">{{ longitude_error }}</p>
+            {% endif %}
+          </div>
+        </div>
+        <button type="submit" class="btn">Save location</button>
+        <p class="hint">South and west are negative. Values are rounded to one decimal place
+          before they are saved.{% if location_set %} Clear both fields and save to stop
+          fetching; outdoor temperatures already collected are kept.{% endif %}</p>
+        {% if location_set %}
+        <p class="hint">{% if outdoor_now %}Latest outdoor reading {{ '%.1f'|format(outdoor_now.temp) }}&nbsp;&deg;C,
+          {{ outdoor_now.when }}.{% else %}No outdoor reading yet.{% endif %}</p>
+        {% endif %}
+      </form>
+    </section>
+
     {% if hub_ready %}
     <section class="panel">
       <h2 class="panel-title">Manufacturer cloud</h2>

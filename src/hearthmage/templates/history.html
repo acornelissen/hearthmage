@@ -1,4 +1,5 @@
-{# One chart: room temperature (solid) and target (dashed) on a shared scale.
+{# One chart: room temperature (solid), target (dashed) and, when known, the
+   outdoor temperature (dotted) on a shared scale.
    Lines are SVG presentation attributes and classes only (no inline style). #}
 {% macro chart(c, name, title, from_label) -%}
 <figure class="chart">
@@ -6,10 +7,12 @@
   <div class="chart-body">
     <span class="chart-y" aria-hidden="true"><span>{{ '%.1f'|format(c.hi) }}&deg;</span><span>{{ '%.1f'|format(c.lo) }}&deg;</span></span>
     <svg class="chart-svg" viewBox="0 0 320 96" preserveAspectRatio="none" role="img"
-         aria-label="{{ name }}, {{ title|lower }}: room temperature{% if c.target %} and target{% endif %}, scale {{ '%.1f'|format(c.lo) }} to {{ '%.1f'|format(c.hi) }} degrees">
+         aria-label="{{ name }}, {{ title|lower }}: room temperature{% if c.target %}, target{% endif %}{% if c.outdoor %}, outdoor temperature{% endif %}, scale {{ '%.1f'|format(c.lo) }} to {{ '%.1f'|format(c.hi) }} degrees">
       {% for seg in c.band %}<polygon class="chart-room" points="{{ seg }}" fill="currentColor" fill-opacity="0.18" stroke="none"/>
       {% endfor %}
       {% for seg in c.target %}<polyline class="chart-target" points="{{ seg }}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4"/>
+      {% endfor %}
+      {% for seg in c.outdoor %}<polyline class="chart-outdoor" points="{{ seg }}" fill="none" stroke="currentColor" stroke-width="1.25" stroke-dasharray="1 3" stroke-linecap="round"/>
       {% endfor %}
       {% for seg in c.room %}<polyline class="chart-room" points="{{ seg }}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
       {% endfor %}
@@ -60,6 +63,10 @@
         Room
         <svg class="chart-key chart-target" viewBox="0 0 28 8" aria-hidden="true" focusable="false"><line x1="1" y1="4" x2="27" y2="4" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4"/></svg>
         Target (no line while off)
+        {% if has_outdoor %}
+        <svg class="chart-key chart-outdoor" viewBox="0 0 28 8" aria-hidden="true" focusable="false"><line x1="2" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="1.5" stroke-dasharray="1 3" stroke-linecap="round"/></svg>
+        Outdoor
+        {% endif %}
       </p>
     </div>
 
