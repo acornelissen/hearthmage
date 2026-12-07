@@ -13,6 +13,7 @@ from typing import Mapping
 from hearthmage.atomicio import write_json_atomic
 from hearthmage.backups import rotate_backup
 from hearthmage.lan import AddressRejected, is_ip_literal, is_lan_broker_host, is_lan_ipv4
+from hearthmage.weather import check_latitude, check_longitude
 
 _DEFAULT_HUB_PORT = 6653
 _DEFAULT_CONFIG = os.path.expanduser("~/.config/hearthmage/config.json")
@@ -145,6 +146,20 @@ def check_price(value) -> float:
     if not math.isfinite(price) or price < 0 or price > _MAX_PRICE:
         raise InvalidSetting("price_per_kwh", _PRICE_RULE)
     return price + 0.0  # -0.0 becomes 0.0
+
+
+_BOTH_COORDINATES = "Enter both a latitude and a longitude, or leave both blank."
+
+
+def check_location(value) -> tuple[float, float] | None:
+    """A stored or imported location, ``{"latitude": .., "longitude": ..}``,
+    as (latitude, longitude) rounded to 0.1 degree; None for no location; or
+    InvalidSetting. Each coordinate follows the form's rules (weather.py)."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) != {"latitude", "longitude"}:
+        raise InvalidSetting("latitude", "The outdoor location needs a latitude and a longitude.")
+    return check_latitude(value["latitude"]), check_longitude(value["longitude"])
 
 
 def _env_lookup(env: Mapping[str, str], suffix: str, default: str | None = None) -> str | None:
@@ -577,6 +592,54 @@ class Settings:
                 else:
                     stored[zid] = value
             self._save()
+
+    @property
+    def location(self) -> tuple[float, float] | None:
+        """(latitude, longitude) for the outdoor temperature, or None when no
+        location is set. A stored value that fails the form's rules is left
+        out, so the app stays offline rather than send something odd."""
+        with self._lock:
+            stored = self._data.get("location")
+        try:
+            return check_location(stored)
+        except InvalidSetting:
+            return None
+
+    def set_location(self, latitude, longitude) -> None:
+        """Save the location from the form's text, rounded to 0.1 degree, or
+        clear it when both are blank. One blank, or a bad value, raises
+        InvalidSetting before anything changes."""
+        lat_text = latitude.strip() if isinstance(latitude, str) else latitude
+        lon_text = longitude.strip() if isinstance(longitude, str) else longitude
+        lat_blank = lat_text is None or lat_text == ""
+        lon_blank = lon_text is None or lon_text == ""
+        if lat_blank and lon_blank:
+            self._save_location(None)
+            return
+        if lat_blank or lon_blank:
+            raise InvalidSetting("latitude" if lat_blank else "longitude", _BOTH_COORDINATES)
+        location = {"latitude": check_latitude(lat_text), "longitude": check_longitude(lon_text)}
+        self._save_location(location)
+
+    def _save_location(self, location: dict | None) -> None:
+        """Store ``location`` (None clears it). If the write fails the old
+        value is put back: the weather thread trusts ``location``, so a place
+        that never reached the disk must not be fetched for."""
+        with self._lock:
+            had = "location" in self._data
+            previous = self._data.get("location")
+            if location is None:
+                self._data.pop("location", None)
+            else:
+                self._data["location"] = location
+            try:
+                self._save()
+            except BaseException:
+                if had:
+                    self._data["location"] = previous
+                else:
+                    self._data.pop("location", None)
+                raise
 
     def set_zone_name(self, zone_id: str, name: str) -> None:
         self.set_zone_names({str(zone_id): name or ""})

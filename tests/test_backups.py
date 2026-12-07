@@ -458,3 +458,24 @@ def test_restore_rejects_a_lone_surrogate_name(tmp_path):
     with pytest.raises(ValueError):
         restore_bundle({"hearthmage_backup": 1, "config": config},
                        str(tmp_path / "c.json"), str(tmp_path / "s.json"))
+
+
+@pytest.mark.parametrize(
+    "location",
+    [{"latitude": 91, "longitude": 5}, {"latitude": 52.1}, [52.1, 5.1], "52.1,5.1",
+     {"latitude": 52.1, "longitude": float("nan")}, {"latitude": True, "longitude": 5.1},
+     {"latitude": 52.1, "longitude": 5.1, "host": "evil.example"}],
+)
+def test_restore_rejects_a_bad_location_and_writes_nothing(tmp_path, location):
+    cfg, sched = tmp_path / "config.json", tmp_path / "schedules.json"
+    _write(cfg, {"hub_ip": "10.0.0.20"})
+    with pytest.raises(ValueError, match="outdoor location"):
+        restore_bundle({"hearthmage_backup": 1, "config": {"location": location}}, str(cfg), str(sched))
+    assert json.loads(cfg.read_text()) == {"hub_ip": "10.0.0.20"}
+
+
+def test_restore_stores_a_good_location_rounded(tmp_path):
+    cfg, sched = tmp_path / "config.json", tmp_path / "schedules.json"
+    config = {"location": {"latitude": 52.37, "longitude": "4.89"}}
+    restore_bundle({"hearthmage_backup": 1, "config": config}, str(cfg), str(sched))
+    assert json.loads(cfg.read_text())["location"] == {"latitude": 52.4, "longitude": 4.9}

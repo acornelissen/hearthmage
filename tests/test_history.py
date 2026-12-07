@@ -1,3 +1,5 @@
+import pytest
+
 from hearthmage.history import HistoryStore
 
 
@@ -266,6 +268,46 @@ def test_roll_up_again_updates_the_newest_hour_and_keeps_older_ones(tmp_path):
     assert [r["hour"] for r in store.hourly_series("1", since_ts=7200.0)] == [7200]
 
 
+def test_roll_up_records_how_much_of_each_hour_the_log_covers(tmp_path):
+    store = HistoryStore(str(tmp_path / "history.db"))
+    store.record_temp("1", 20.0, 20.0, ts=3600.0)
+    store.record_temp("1", 20.0, 20.0, ts=3660.0)
+    store.record_temp("1", 20.0, 20.0, ts=5400.0)  # a gap in the log: 300 s at most
+    store.record_temp("1", 20.0, 20.0, ts=7190.0)  # counts to the end of its hour only
+    store.record_temp("1", 20.0, 20.0, ts=7300.0)  # the newest reading has no "next"
+    store.roll_up()
+    first, second = store.hourly_series("1")
+    assert first["covered_seconds"] == 60.0 + 300.0 + 300.0 + 10.0
+    assert second["covered_seconds"] == 0.0
+
+
+def test_an_older_database_gains_coverage_for_hours_it_still_has_readings_for(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "history.db")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE temp_readings (zone TEXT NOT NULL, ts REAL NOT NULL, current REAL, setpoint REAL)")
+    conn.execute(
+        "CREATE TABLE temp_hourly (zone TEXT NOT NULL, hour INTEGER NOT NULL, n INTEGER NOT NULL, "
+        "current_avg REAL, current_min REAL, current_max REAL, setpoint_avg REAL, "
+        "heat_seconds REAL NOT NULL DEFAULT 0, PRIMARY KEY (zone, hour))"
+    )
+    rows = [("1", 0, 50, 20.0, 20.0, 20.0, 20.0, 0.0),        # readings pruned
+            ("1", 3600, 2, 20.0, 20.0, 20.0, 20.0, 0.0),     # readings partly pruned
+            ("1", 7200, 3, 20.0, 20.0, 20.0, 20.0, 0.0)]
+    conn.executemany("INSERT INTO temp_hourly VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    for ts in (5000.0, 6000.0, 7200.0, 7260.0, 7320.0):
+        conn.execute("INSERT INTO temp_readings VALUES ('1', ?, 20.0, 20.0)", (ts,))
+    conn.commit()
+    conn.close()
+    store = HistoryStore(path)
+    assert [(r["hour"], r["n"], r["covered_seconds"]) for r in store.hourly_series("1")] == [
+        (0, 50, None),  # unknown: read as the whole hour
+        (3600, 2, None),  # its first readings are gone, so it is left alone
+        (7200, 3, 120.0),
+    ]
+
+
 def test_prune_rolls_readings_up_before_deleting_them(tmp_path):
     store = HistoryStore(str(tmp_path / "history.db"))
     store.record_temp("1", 18.0, 20.0, ts=3600.0)
@@ -291,3 +333,66 @@ def test_temp_buckets_average_the_room_and_keep_the_last_target(tmp_path):
         {"ts": 300, "current": 19.5, "setpoint": 21.0},
         {"ts": 900, "current": 17.0, "setpoint": None},
     ]
+
+
+def test_outdoor_is_upserted_and_read_back_in_hour_order(tmp_path):
+    store = HistoryStore(str(tmp_path / "h.db"))
+    assert store.latest_outdoor_hour() is None
+    assert store.outdoor_series() == {}
+    store.record_outdoor({7200: 4.5, 3600: 3.0})
+    store.record_outdoor({7200: 5.0, 10800: -1.5})  # 7200 updates, not duplicates
+    assert list(store.outdoor_series().items()) == [(3600, 3.0), (7200, 5.0), (10800, -1.5)]
+    assert store.outdoor_series(since_ts=7200) == {7200: 5.0, 10800: -1.5}
+    assert store.latest_outdoor_hour() == 10800
+
+
+def test_outdoor_batch_with_a_bad_value_writes_nothing(tmp_path):
+    store = HistoryStore(str(tmp_path / "h.db"))
+    with pytest.raises(ValueError):
+        store.record_outdoor({3600: 3.0, 7200: float("nan")})
+    assert store.outdoor_series() == {}
+
+
+def test_outdoor_is_never_pruned(tmp_path):
+    store = HistoryStore(str(tmp_path / "h.db"))
+    store.record_outdoor({3600: 3.0})
+    assert store.prune_old(now=1_000_000.0, retain_seconds=500.0) is True
+    assert store.outdoor_series() == {3600: 3.0}
+
+
+def test_outdoor_persists_across_reopen(tmp_path):
+    path = str(tmp_path / "h.db")
+    HistoryStore(path).record_outdoor({3600: 3.0})
+    assert HistoryStore(path).latest_outdoor_hour() == 3600
+
+
+def test_clear_outdoor_drops_every_hour(tmp_path):
+    store = HistoryStore(str(tmp_path / "h.db"))
+    store.record_outdoor({3600: 3.0, 7200: 4.0})
+    store.clear_outdoor()
+    assert store.outdoor_series() == {}
+    assert store.latest_outdoor_hour() is None
+
+
+def test_outdoor_place_is_recorded_with_the_hours_and_cleared_with_them(tmp_path):
+    path = str(tmp_path / "h.db")
+    store = HistoryStore(path)
+    assert store.outdoor_place() is None
+    store.record_outdoor({3600: 3.0})  # place not given: still unknown
+    assert store.outdoor_place() is None
+    store.record_outdoor({7200: 4.0}, place=(52.1, 5.1))
+    assert HistoryStore(path).outdoor_place() == (52.1, 5.1)
+    store.record_outdoor({10800: 4.0}, place=(40.4, -3.7))
+    assert store.outdoor_place() == (40.4, -3.7)
+    store.clear_outdoor()
+    assert store.outdoor_place() is None
+
+
+def test_recording_for_another_place_drops_the_old_places_hours(tmp_path):
+    store = HistoryStore(str(tmp_path / "history.db"))
+    store.record_outdoor({3600: 3.0, 7200: 4.0}, place=(52.1, 5.1))
+    store.record_outdoor({7200: 5.0}, place=(52.1, 5.1))  # same place: added to
+    assert store.outdoor_series() == {3600: 3.0, 7200: 5.0}
+    store.record_outdoor({10800: 21.0}, place=(40.4, -3.7))  # two places never mix
+    assert store.outdoor_series() == {10800: 21.0}
+    assert store.outdoor_place() == (40.4, -3.7)

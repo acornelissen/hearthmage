@@ -838,3 +838,81 @@ def test_zone_watts_leaves_out_a_bad_stored_value(tmp_path):
     assert s.zone_watts == {}
     s.set_zone_watts({"1": "700"})  # a stored non-object is replaced, not crashed on
     assert s.zone_watts == {"1": 700}
+
+
+# ---- outdoor location -------------------------------------------------------
+
+
+def test_location_is_off_by_default_and_not_seeded_from_the_environment(tmp_path):
+    s = Settings(str(tmp_path / "c.json"), env={"HEARTHMAGE_LATITUDE": "52.1", "HEARTHMAGE_LOCATION": "52.1,5.1"})
+    assert s.location is None
+
+
+def test_location_is_stored_rounded_and_blank_clears_it(tmp_path):
+    import json
+
+    path = tmp_path / "c.json"
+    s = Settings(str(path), env={})
+    s.set_location(" 52.3712 ", "-4.8961")
+    assert json.loads(path.read_text())["location"] == {"latitude": 52.4, "longitude": -4.9}
+    assert Settings(str(path), env={}).location == (52.4, -4.9)
+    s.set_location("", "  ")
+    assert "location" not in json.loads(path.read_text())
+    assert Settings(str(path), env={}).location is None
+
+
+@pytest.mark.parametrize("lat, lon", [("40.0", "-3.7"), ("", "")])
+def test_a_failed_location_write_leaves_the_location_unchanged(tmp_path, monkeypatch, lat, lon):
+    # The weather thread trusts settings.location: a change that never
+    # reached the disk must not be used as if it had.
+    from hearthmage import settings as settings_mod
+
+    s = Settings(str(tmp_path / "c.json"), env={})
+    s.set_location("52.1", "5.1")
+
+    def full_disk(path, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(settings_mod, "write_json_atomic", full_disk)
+    with pytest.raises(OSError):
+        s.set_location(lat, lon)
+    assert s.location == (52.1, 5.1)
+
+
+@pytest.mark.parametrize(
+    "lat, lon, field",
+    [("52.1", "", "longitude"), ("", "5.1", "latitude"), ("91", "5.1", "latitude"),
+     ("52.1", "181", "longitude"), ("nan", "5.1", "latitude"), ("52,1", "5.1", "latitude"),
+     ("1e1", "5.1", "latitude"), ("52.1", "inf", "longitude"), ("١٥", "5.1", "latitude")],
+)
+def test_set_location_rejects_bad_or_half_input_and_saves_nothing(tmp_path, lat, lon, field):
+    from hearthmage.settings import InvalidSetting
+
+    s = Settings(str(tmp_path / "c.json"), env={})
+    s.set_location("10", "20")
+    with pytest.raises(InvalidSetting) as caught:
+        s.set_location(lat, lon)
+    assert caught.value.field == field
+    assert s.location == (10.0, 20.0)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [{"latitude": 99, "longitude": 5}, {"latitude": True, "longitude": 5}, {"latitude": 52.1},
+     {"latitude": 52.1, "longitude": 5.1, "extra": 1}, [52.1, 5.1], "52.1,5.1",
+     {"latitude": "nan", "longitude": 5}],
+)
+def test_location_leaves_out_a_bad_stored_value(tmp_path, stored):
+    import json
+
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"location": stored}))
+    assert Settings(str(path), env={}).location is None
+
+
+def test_location_rounds_a_hand_edited_value(tmp_path):
+    import json
+
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"location": {"latitude": 52.3712, "longitude": 4.8961}}))
+    assert Settings(str(path), env={}).location == (52.4, 4.9)

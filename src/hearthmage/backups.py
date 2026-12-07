@@ -205,12 +205,14 @@ def _check_ports(config: dict) -> None:
 
 
 def _clean_values(config: dict) -> dict:
-    """Refuse a config with a bad MQTT base topic, zone name, radiator power or price, by the
+    """Refuse a config with a bad MQTT base topic, zone name, radiator power,
+    price or outdoor location, by the
     same rules as the settings forms, and return a copy with the zone names
     stripped and their keys normalised. Raises InvalidSetting (a ValueError)."""
     # Imported here: settings imports this module for rotate_backup.
     from hearthmage.settings import (
         InvalidSetting,
+        check_location,
         check_price,
         clean_zone_names,
         clean_zone_watts,
@@ -234,6 +236,12 @@ def _clean_values(config: dict) -> dict:
         config["zone_watts"] = {zid: w for zid, w in clean_zone_watts(watts).items() if w is not None}
     if config.get("price_per_kwh") is not None:
         config["price_per_kwh"] = check_price(config["price_per_kwh"])
+    if config.get("location") is not None:
+        try:
+            latitude, longitude = check_location(config["location"])
+        except InvalidSetting:
+            raise InvalidSetting("latitude", "The backup's outdoor location is not valid.") from None
+        config["location"] = {"latitude": latitude, "longitude": longitude}
     return config
 
 

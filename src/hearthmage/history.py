@@ -7,7 +7,8 @@ retain history past the hub's own short window (~8 days / ~6 months). Readings
 are kept in full for a month (the caller's retention) and as hourly summaries,
 including the time the room spent below its target, for good. It also
 keeps "heating nobody asked for" events (see waste.py) and the raw radiator
-status (``*?F``) captured during them and at rest, for diagnosis.
+status (``*?F``) captured during them and at rest, for diagnosis, and the
+hourly outdoor temperature (weather.py), for good.
 
 It is derived data, not a source of truth: deleting the database just loses the
 history. Writes come from the poller thread and the energy refresh thread, so
@@ -16,10 +17,12 @@ every operation opens its own short-lived connection under a lock.
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 import threading
 import time
+from typing import Mapping
 
 _PRUNE_EVERY = 3600.0  # seconds between retention sweeps
 # A reading counts as heating for the time until the next one, but never for
@@ -76,7 +79,17 @@ class HistoryStore:
                 "zone TEXT NOT NULL, hour INTEGER NOT NULL, n INTEGER NOT NULL, "
                 "current_avg REAL, current_min REAL, current_max REAL, "
                 "setpoint_avg REAL, heat_seconds REAL NOT NULL DEFAULT 0, "
-                "PRIMARY KEY (zone, hour))"
+                "covered_seconds REAL, PRIMARY KEY (zone, hour))"
+            )
+            self._add_coverage(conn)
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS outdoor_hourly ("
+                "hour INTEGER PRIMARY KEY, temp REAL NOT NULL)"
+            )
+            conn.execute(  # the one place the outdoor temperatures are for
+                "CREATE TABLE IF NOT EXISTS outdoor_place ("
+                "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                "latitude REAL NOT NULL, longitude REAL NOT NULL)"
             )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS energy_daily ("
@@ -144,39 +157,122 @@ class HistoryStore:
         with self._lock, self._connect() as conn:
             self._roll_up(conn)
 
-    def _roll_up(self, conn: sqlite3.Connection) -> None:
-        """Summarise readings into ``temp_hourly``, from the newest hour already
-        there (it may have been part-way through) to the newest reading.
+    def _add_coverage(self, conn: sqlite3.Connection) -> None:
+        """Add ``covered_seconds`` to an hourly table made before it existed,
+        and fill it in for every hour whose readings are all still kept.
+        Older hours keep NULL (unknown)."""
+        columns = [r["name"] for r in conn.execute("PRAGMA table_info(temp_hourly)")]
+        if "covered_seconds" in columns:
+            return
+        conn.execute("ALTER TABLE temp_hourly ADD COLUMN covered_seconds REAL")
+        oldest = conn.execute("SELECT MIN(ts) FROM temp_readings").fetchone()[0]
+        if oldest is not None:
+            # The hour holding the oldest reading may have lost its first
+            # readings to pruning: start at the next whole hour.
+            self._roll_up(conn, start=-(-int(oldest) // _HOUR) * _HOUR)
 
-        ``heat_seconds`` is the time the room was below its target: each such
-        reading counts until the next one, capped at ``HEAT_GAP_CAP`` and at
-        the end of its hour.
+    def _roll_up(self, conn: sqlite3.Connection, start: float | None = None) -> None:
+        """Summarise readings into ``temp_hourly``, from ``start`` or else the
+        newest hour already there (it may have been part-way through) to the
+        newest reading.
+
+        Each reading counts until the next one, capped at ``HEAT_GAP_CAP`` and
+        at the end of its hour. ``covered_seconds`` adds that up for all
+        readings: how much of the hour the log covers (less than the hour for
+        the hour in progress or when the app or hub was down).
+        ``heat_seconds`` adds it up for readings below the target.
         """
-        newest = conn.execute("SELECT MAX(hour) FROM temp_hourly").fetchone()[0]
+        if start is None:
+            start = conn.execute("SELECT MAX(hour) FROM temp_hourly").fetchone()[0]
         conn.execute(
             "INSERT OR REPLACE INTO temp_hourly "
-            "(zone, hour, n, current_avg, current_min, current_max, setpoint_avg, heat_seconds) "
+            "(zone, hour, n, current_avg, current_min, current_max, setpoint_avg, heat_seconds, "
+            "covered_seconds) "
             "SELECT zone, hour, COUNT(current), AVG(current), MIN(current), MAX(current), "
             "AVG(setpoint), "
-            "COALESCE(SUM(CASE WHEN current < setpoint "
-            "THEN MIN(gap, :cap, hour + :h - ts) END), 0) "
+            "COALESCE(SUM(CASE WHEN current < setpoint THEN span END), 0), "
+            "COALESCE(SUM(span), 0) "
+            "FROM (SELECT zone, ts, current, setpoint, hour, MIN(gap, :cap, hour + :h - ts) AS span "
             "FROM (SELECT zone, ts, current, setpoint, CAST(ts / :h AS INTEGER) * :h AS hour, "
             "LEAD(ts) OVER (PARTITION BY zone ORDER BY ts) - ts AS gap "
-            "FROM temp_readings WHERE ts >= :start) "
+            "FROM temp_readings WHERE ts >= :start)) "
             "GROUP BY zone, hour",
-            {"cap": HEAT_GAP_CAP, "h": _HOUR, "start": newest if newest is not None else 0},
+            {"cap": HEAT_GAP_CAP, "h": _HOUR, "start": start if start is not None else 0},
         )
 
     def hourly_series(self, zone: str, since_ts: float = 0.0) -> list[dict]:
         """A zone's hourly rows from ``since_ts``, oldest first. Call
-        ``roll_up`` first for figures that include the current hour."""
+        ``roll_up`` first for figures that include the current hour.
+        ``covered_seconds`` is None for an hour rolled up before it was
+        recorded."""
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 "SELECT hour, n, current_avg, current_min, current_max, setpoint_avg, "
-                "heat_seconds FROM temp_hourly WHERE zone = ? AND hour >= ? ORDER BY hour",
+                "heat_seconds, covered_seconds FROM temp_hourly WHERE zone = ? AND hour >= ? ORDER BY hour",
                 (str(zone), float(since_ts)),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---- outdoor temperature (weather.py) ----------------------------------
+
+    def record_outdoor(self, temps: Mapping[int, float], place: tuple[float, float] | None = None) -> None:
+        """Store hourly outdoor temperatures (hour start -> C) in one
+        transaction; an hour already stored is overwritten. ``place``
+        (latitude, longitude) records which place they are for; hours stored
+        for a different place are dropped first."""
+        rows = [(int(hour), float(temp)) for hour, temp in temps.items()]
+        if not all(math.isfinite(temp) for _, temp in rows):
+            raise ValueError("outdoor temperature must be a finite number")
+        if place is not None:
+            place = (float(place[0]), float(place[1]))
+            if not all(math.isfinite(v) for v in place):
+                raise ValueError("outdoor place must be finite numbers")
+        with self._lock, self._connect() as conn:
+            if place is not None:
+                # Same transaction: hours stored for another place go first,
+                # so the table never holds two places' temperatures.
+                stored = conn.execute("SELECT latitude, longitude FROM outdoor_place WHERE id = 1").fetchone()
+                if stored is not None and (stored[0], stored[1]) != place:
+                    conn.execute("DELETE FROM outdoor_hourly")
+            conn.executemany(
+                "INSERT INTO outdoor_hourly (hour, temp) VALUES (?, ?) "
+                "ON CONFLICT(hour) DO UPDATE SET temp = excluded.temp",
+                rows,
+            )
+            if place is not None:
+                conn.execute(
+                    "INSERT INTO outdoor_place (id, latitude, longitude) VALUES (1, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET latitude = excluded.latitude, "
+                    "longitude = excluded.longitude",
+                    place,
+                )
+
+    def outdoor_place(self) -> tuple[float, float] | None:
+        """(latitude, longitude) the stored outdoor temperatures are for, or
+        None when that is not known (none stored, or stored before it was)."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT latitude, longitude FROM outdoor_place WHERE id = 1").fetchone()
+        return None if row is None else (row["latitude"], row["longitude"])
+
+    def outdoor_series(self, since_ts: float = 0.0) -> dict[int, float]:
+        """Outdoor temperature by hour start from ``since_ts``, oldest first."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT hour, temp FROM outdoor_hourly WHERE hour >= ? ORDER BY hour",
+                (float(since_ts),),
+            ).fetchall()
+        return {r["hour"]: r["temp"] for r in rows}
+
+    def clear_outdoor(self) -> None:
+        """Drop every outdoor temperature (they were for another place)."""
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM outdoor_hourly")
+            conn.execute("DELETE FROM outdoor_place")
+
+    def latest_outdoor_hour(self) -> int | None:
+        """The newest hour with an outdoor temperature, or None if there is none."""
+        with self._lock, self._connect() as conn:
+            return conn.execute("SELECT MAX(hour) FROM outdoor_hourly").fetchone()[0]
 
     def prune_old(self, now: float, retain_seconds: float) -> bool:
         """Apply retention to temperature, waste events and status snapshots.
@@ -184,7 +280,8 @@ class HistoryStore:
         Runs at most once an hour (monotonic time; ``now`` only sets the cutoff); returns whether it ran. Open waste
         events, and snapshots of events still inside the window, are kept.
         Readings are rolled into the hourly table before they go. The hourly
-        table and daily energy are long-term history and are never pruned.
+        table, outdoor temperature and daily energy are long-term history and
+        are never pruned.
         """
         with self._lock:
             tick = _monotonic()  # not the wall clock: it can jump back
