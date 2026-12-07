@@ -2,8 +2,10 @@
 
 The poller already reads each zone's temperature every few seconds and throws it
 away; this keeps it. A tiny SQLite database records temperature readings and
-per-day energy totals so the app can draw trend sparklines and, for energy,
-retain history past the hub's own short window (~8 days / ~6 months). It also
+per-day energy totals so the app can draw trend charts and, for energy,
+retain history past the hub's own short window (~8 days / ~6 months). Readings
+are kept in full for a month (the caller's retention) and as hourly summaries,
+including the time the room spent below its target, for good. It also
 keeps "heating nobody asked for" events (see waste.py) and the raw radiator
 status (``*?F``) captured during them and at rest, for diagnosis.
 
@@ -20,6 +22,10 @@ import threading
 import time
 
 _PRUNE_EVERY = 3600.0  # seconds between retention sweeps
+# A reading counts as heating for the time until the next one, but never for
+# longer than this: a gap in the log (app or hub down) is not heating time.
+HEAT_GAP_CAP = 300.0
+_HOUR = 3600
 _monotonic = time.monotonic  # indirection so tests can move the clock
 
 
@@ -66,6 +72,13 @@ class HistoryStore:
             )
             conn.execute("CREATE INDEX IF NOT EXISTS ix_temp_ts ON temp_readings(ts)")
             conn.execute(
+                "CREATE TABLE IF NOT EXISTS temp_hourly ("
+                "zone TEXT NOT NULL, hour INTEGER NOT NULL, n INTEGER NOT NULL, "
+                "current_avg REAL, current_min REAL, current_max REAL, "
+                "setpoint_avg REAL, heat_seconds REAL NOT NULL DEFAULT 0, "
+                "PRIMARY KEY (zone, hour))"
+            )
+            conn.execute(
                 "CREATE TABLE IF NOT EXISTS energy_daily ("
                 "zone TEXT NOT NULL, day TEXT NOT NULL, kwh REAL, "
                 "PRIMARY KEY (zone, day))"
@@ -108,12 +121,70 @@ class HistoryStore:
             ).fetchall()
         return [dict(r) for r in reversed(rows)]
 
+    def temp_buckets(self, zone: str, since_ts: float, bucket_seconds: int) -> list[dict]:
+        """Readings since ``since_ts`` in ``bucket_seconds`` steps, oldest first:
+        ``ts`` (bucket start), the average room temperature and the last target
+        in the bucket. Buckets with no room temperature are left out."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                # A bare column beside MAX() comes from the row that holds the
+                # maximum (SQLite): the target of the bucket's newest reading.
+                "SELECT CAST(ts / :b AS INTEGER) * :b AS bucket, AVG(current) AS current, "
+                "setpoint, MAX(ts) FROM temp_readings "
+                "WHERE zone = :z AND ts >= :s AND current IS NOT NULL "
+                "GROUP BY bucket ORDER BY bucket",
+                {"b": int(bucket_seconds), "z": str(zone), "s": float(since_ts)},
+            ).fetchall()
+        return [{"ts": r["bucket"], "current": r["current"], "setpoint": r["setpoint"]} for r in rows]
+
+    # ---- hourly roll-up (long-term history) ------------------------------
+
+    def roll_up(self) -> None:
+        """Bring the hourly table up to date with the readings."""
+        with self._lock, self._connect() as conn:
+            self._roll_up(conn)
+
+    def _roll_up(self, conn: sqlite3.Connection) -> None:
+        """Summarise readings into ``temp_hourly``, from the newest hour already
+        there (it may have been part-way through) to the newest reading.
+
+        ``heat_seconds`` is the time the room was below its target: each such
+        reading counts until the next one, capped at ``HEAT_GAP_CAP`` and at
+        the end of its hour.
+        """
+        newest = conn.execute("SELECT MAX(hour) FROM temp_hourly").fetchone()[0]
+        conn.execute(
+            "INSERT OR REPLACE INTO temp_hourly "
+            "(zone, hour, n, current_avg, current_min, current_max, setpoint_avg, heat_seconds) "
+            "SELECT zone, hour, COUNT(current), AVG(current), MIN(current), MAX(current), "
+            "AVG(setpoint), "
+            "COALESCE(SUM(CASE WHEN current < setpoint "
+            "THEN MIN(gap, :cap, hour + :h - ts) END), 0) "
+            "FROM (SELECT zone, ts, current, setpoint, CAST(ts / :h AS INTEGER) * :h AS hour, "
+            "LEAD(ts) OVER (PARTITION BY zone ORDER BY ts) - ts AS gap "
+            "FROM temp_readings WHERE ts >= :start) "
+            "GROUP BY zone, hour",
+            {"cap": HEAT_GAP_CAP, "h": _HOUR, "start": newest if newest is not None else 0},
+        )
+
+    def hourly_series(self, zone: str, since_ts: float = 0.0) -> list[dict]:
+        """A zone's hourly rows from ``since_ts``, oldest first. Call
+        ``roll_up`` first for figures that include the current hour."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT hour, n, current_avg, current_min, current_max, setpoint_avg, "
+                "heat_seconds FROM temp_hourly WHERE zone = ? AND hour >= ? ORDER BY hour",
+                (str(zone), float(since_ts)),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def prune_old(self, now: float, retain_seconds: float) -> bool:
         """Apply retention to temperature, waste events and status snapshots.
 
         Runs at most once an hour (monotonic time; ``now`` only sets the cutoff); returns whether it ran. Open waste
-        events, and snapshots of events still inside the window, are kept. Daily
-        energy is long-term history and is never pruned.
+        events, and snapshots of events still inside the window, are kept.
+        Readings are rolled into the hourly table before they go. The hourly
+        table and daily energy are long-term history and are never pruned.
         """
         with self._lock:
             tick = _monotonic()  # not the wall clock: it can jump back
@@ -122,6 +193,7 @@ class HistoryStore:
             self._last_prune = tick
         cutoff = float(now) - float(retain_seconds)
         with self._lock, self._connect() as conn:
+            self._roll_up(conn)  # same transaction: nothing is deleted unsummarised
             conn.execute("DELETE FROM temp_readings WHERE ts < ?", (cutoff,))
             # Keep: snapshots of open or in-window events, plus the newest resting
             # snapshot at or before each kept heating one (the event's baseline).

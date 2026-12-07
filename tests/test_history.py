@@ -215,3 +215,79 @@ def test_status_snapshots_index_exists(tmp_path):
     HistoryStore(str(path))
     names = {r[1] for r in sqlite3.connect(path).execute("PRAGMA index_list(status_snapshots)")}
     assert "ix_status_zone_kind_ts" in names
+
+
+# ---- hourly roll-up -------------------------------------------------------
+
+
+def test_roll_up_summarises_each_hour(tmp_path):
+    store = HistoryStore(str(tmp_path / "history.db"))
+    store.record_temp("1", 18.0, 20.0, ts=3600.0)
+    store.record_temp("1", 19.0, 20.0, ts=3660.0)
+    store.record_temp("1", 20.0, 20.0, ts=3720.0)  # at target: not heating
+    store.record_temp("1", 21.0, 20.0, ts=7200.0)
+    store.record_temp("2", 15.0, None, ts=3600.0)
+    store.roll_up()
+    first, second = store.hourly_series("1")
+    assert (first["hour"], first["n"]) == (3600, 3)
+    assert (first["current_min"], first["current_avg"], first["current_max"]) == (18.0, 19.0, 20.0)
+    assert first["setpoint_avg"] == 20.0
+    assert first["heat_seconds"] == 120.0  # two readings below target, 60 s each
+    assert (second["hour"], second["heat_seconds"]) == (7200, 0.0)
+    [other] = store.hourly_series("2")
+    assert (other["setpoint_avg"], other["heat_seconds"]) == (None, 0.0)
+
+
+def test_roll_up_does_not_count_a_gap_in_the_log_as_heating(tmp_path):
+    store = HistoryStore(str(tmp_path / "history.db"))
+    store.record_temp("1", 18.0, 20.0, ts=3600.0)
+    store.record_temp("1", 18.0, 20.0, ts=5400.0)  # half an hour with no readings
+    store.record_temp("1", 18.0, 20.0, ts=7190.0)  # counts to the end of its hour only
+    store.record_temp("1", 18.0, 20.0, ts=7300.0)  # the newest reading has no "next"
+    store.roll_up()
+    first, second = store.hourly_series("1")
+    assert first["heat_seconds"] == 300.0 + 300.0 + 10.0
+    assert second["heat_seconds"] == 0.0
+
+
+def test_roll_up_again_updates_the_newest_hour_and_keeps_older_ones(tmp_path):
+    store = HistoryStore(str(tmp_path / "history.db"))
+    store.record_temp("1", 18.0, 20.0, ts=3600.0)
+    store.record_temp("1", 18.0, 20.0, ts=3660.0)
+    store.roll_up()
+    store.record_temp("1", 18.0, 20.0, ts=3720.0)
+    store.record_temp("1", 18.0, 20.0, ts=7200.0)
+    store.roll_up()
+    store.roll_up()
+    assert [(r["hour"], r["n"], r["heat_seconds"]) for r in store.hourly_series("1")] == [
+        (3600, 3, 420.0),  # 60 + 60 + 300 (capped)
+        (7200, 1, 0.0),
+    ]
+    assert [r["hour"] for r in store.hourly_series("1", since_ts=7200.0)] == [7200]
+
+
+def test_prune_rolls_readings_up_before_deleting_them(tmp_path):
+    store = HistoryStore(str(tmp_path / "history.db"))
+    store.record_temp("1", 18.0, 20.0, ts=3600.0)
+    store.record_temp("1", 18.5, 20.0, ts=3700.0)
+    assert store.prune_old(now=1_000_000.0, retain_seconds=500.0) is True
+    assert store.temp_series("1") == []
+    [hour] = store.hourly_series("1")
+    assert (hour["n"], hour["current_avg"], hour["heat_seconds"]) == (2, 18.25, 100.0)
+    store.record_temp("1", 19.0, 20.0, ts=999_900.0)
+    store.roll_up()  # an hour whose readings are gone is never recomputed
+    assert [r["n"] for r in store.hourly_series("1")] == [2, 1]
+
+
+def test_temp_buckets_average_the_room_and_keep_the_last_target(tmp_path):
+    store = HistoryStore(str(tmp_path / "history.db"))
+    store.record_temp("1", 18.0, 20.0, ts=10.0)   # before the window
+    store.record_temp("1", 19.0, 20.0, ts=300.0)
+    store.record_temp("1", 20.0, 21.0, ts=599.0)
+    store.record_temp("1", None, 21.0, ts=600.0)  # no room temperature: no bucket
+    store.record_temp("1", 17.0, None, ts=900.0)
+    store.record_temp("2", 5.0, 5.0, ts=300.0)
+    assert store.temp_buckets("1", since_ts=300.0, bucket_seconds=300) == [
+        {"ts": 300, "current": 19.5, "setpoint": 21.0},
+        {"ts": 900, "current": 17.0, "setpoint": None},
+    ]
