@@ -205,7 +205,7 @@ def _check_ports(config: dict) -> None:
 
 
 def _clean_values(config: dict) -> dict:
-    """Refuse a config with a bad MQTT base topic, zone name or price, by the
+    """Refuse a config with a bad MQTT base topic, zone name, radiator power or price, by the
     same rules as the settings forms, and return a copy with the zone names
     stripped and their keys normalised. Raises InvalidSetting (a ValueError)."""
     # Imported here: settings imports this module for rotate_backup.
@@ -213,6 +213,7 @@ def _clean_values(config: dict) -> dict:
         InvalidSetting,
         check_price,
         clean_zone_names,
+        clean_zone_watts,
         valid_base_topic,
     )
 
@@ -226,6 +227,11 @@ def _clean_values(config: dict) -> dict:
         if not isinstance(names, dict):
             raise ValueError("backup zone names are not an object")
         config["zone_names"] = {zid: n for zid, n in clean_zone_names(names).items() if n}
+    watts = config.get("zone_watts")
+    if watts is not None:
+        if not isinstance(watts, dict):
+            raise ValueError("backup radiator powers are not an object")
+        config["zone_watts"] = {zid: w for zid, w in clean_zone_watts(watts).items() if w is not None}
     if config.get("price_per_kwh") is not None:
         config["price_per_kwh"] = check_price(config["price_per_kwh"])
     return config

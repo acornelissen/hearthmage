@@ -35,8 +35,8 @@
 
     <div class="page-head">
       <h1 class="page-title">Energy</h1>
-      <p class="page-sub">Estimated consumption per radiator. Readings update in the
-        background as radiators wake, so figures may lag.</p>
+      <p class="page-sub">Consumption per radiator, where the radiator reports it, and
+        an estimate from heating time where it does not.</p>
     </div>
 
     {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
@@ -57,6 +57,24 @@
       <p class="hint">{{ reporting }} of {{ zones|length }} radiators reporting.</p>
       {% endif %}
       {% endif %}
+      <h3 class="est-title">Estimate from heating time</h3>
+      {% if powered %}
+      <p class="summary">Today about {{ '%.1f'|format(est_today_kwh) }}&nbsp;kWh
+        {% if price %}({{ '%.2f'|format(est_today_cost) }}){% endif %}
+        <span class="sep" aria-hidden="true">&middot;</span>
+        Last 7 days about {{ '%.1f'|format(est_week_kwh) }}&nbsp;kWh
+        {% if price %}({{ '%.2f'|format(est_week_cost) }}){% endif %}</p>
+      {% if powered < zones|length %}
+      <p class="hint">Counts {{ powered }} of {{ zones|length }} rooms: the others have no
+        <a href="#power">radiator power</a> set.</p>
+      {% endif %}
+      {% else %}
+      <p class="panel-note muted">Set each room&rsquo;s <a href="#power">radiator power</a>
+        below to turn heating time into kWh and cost.</p>
+      {% endif %}
+      <p class="hint">Heating time is how long a room was below its target. The kWh and cost
+        figures assume the radiator ran at full power for all of that time and none of the
+        rest, so treat them as a rough guide for comparing rooms and days, not a meter reading.</p>
     </section>
 
     {% for z in zones %}
@@ -102,8 +120,70 @@
       </ul>
       {% if z.fetched_at %}<p class="hint">Last read {{ z.fetched_at }}</p>{% endif %}
       {% endif %}
+
+      {% set h = z.heating %}
+      <h3 class="est-title">Heating time (estimate)</h3>
+      {% if not h.has_history %}
+      <p class="panel-note muted">No temperature history for this room yet.</p>
+      {% else %}
+      <p class="summary">Today {{ '%.1f'|format(h.today_hours) }}&nbsp;h
+        {% if h.watts %}(about {{ '%.1f'|format(h.today_kwh) }}&nbsp;kWh{% if price %}, {{ '%.2f'|format(h.today_cost) }}{% endif %}){% endif %}
+        <span class="sep" aria-hidden="true">&middot;</span>
+        7 days {{ '%.1f'|format(h.week_hours) }}&nbsp;h
+        {% if h.watts %}(about {{ '%.1f'|format(h.week_kwh) }}&nbsp;kWh{% if price %}, {{ '%.2f'|format(h.week_cost) }}{% endif %}){% endif %}
+        {% if h.watts %}<span class="sep" aria-hidden="true">&middot;</span> {{ h.watts }}&nbsp;W{% endif %}</p>
+
+      {% set hday_max = (h.days | max) or 1 %}
+      <h4 class="panel-note">Daily (hours below target)</h4>
+      <ul class="bars" aria-label="Daily heating hours for {{ z.name }}">
+        {% for hours in h.days %}
+        <li class="bar-row">
+          <span class="bar-label">{% if loop.first %}Today{% else %}-{{ loop.index0 }}d{% endif %}</span>
+          <span class="bar-track" aria-hidden="true">{{ bars.bar(hours / hday_max * 100) }}</span>
+          <span class="bar-value">{{ '%.1f'|format(hours) }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+
+      {% set hmon_max = (h.months | max) or 1 %}
+      <h4 class="panel-note">Monthly (hours below target)</h4>
+      <ul class="bars" aria-label="Monthly heating hours for {{ z.name }}">
+        {% for hours in h.months %}
+        <li class="bar-row">
+          <span class="bar-label">{{ h.month_labels[loop.index0] }}</span>
+          <span class="bar-track" aria-hidden="true">{{ bars.bar(hours / hmon_max * 100) }}</span>
+          <span class="bar-value">{{ '%.0f'|format(hours) }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
     </section>
     {% endfor %}
+
+    {% if zones %}
+    <section class="panel" id="power">
+      <h2 class="panel-title">Radiator power</h2>
+      <p class="panel-note">The rated power of each room&rsquo;s radiators in watts (on the
+        radiator&rsquo;s label; add them up if a room has several). Used for the estimates
+        above. Leave a room blank to leave it out.</p>
+      <form method="post" action="/settings/watts">
+        {% for z in zones %}
+        {% set watts_error = (watts_errors or {}).get('watts_' ~ z.id) %}
+        <div class="field">
+          <label class="field-label" for="watts_{{ z.id }}">{{ z.name }} (W)</label>
+          <input class="field-input" id="watts_{{ z.id }}" name="watts_{{ z.id }}" type="number"
+                 step="1" min="1" max="20000" inputmode="numeric"
+                 value="{% if watts_values is defined %}{{ watts_values.get(z.id, '') }}{% else %}{{ z.heating.watts or '' }}{% endif %}"
+                 {% if watts_error %}aria-invalid="true" aria-describedby="watts_{{ z.id }}_error" autofocus{% endif %}>
+          {% if watts_error %}
+          <p class="error" id="watts_{{ z.id }}_error" role="alert">{{ watts_error }}</p>
+          {% endif %}
+        </div>
+        {% endfor %}
+        <button type="submit" class="btn">Save power</button>
+      </form>
+    </section>
+    {% endif %}
 
     <section class="panel">
       <h2 class="panel-title">Unit price</h2>

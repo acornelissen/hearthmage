@@ -820,6 +820,8 @@ a.link-btn:hover { text-decoration: underline; }
 .bar-svg { display: block; }
 .bar-value { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink); font-size: .85rem; }
 
+.est-title { margin: 1.1rem 0 .3rem; font-size: 1rem; color: var(--ink); }
+
 /* Off button next to the setpoint stepper */
 .setpoint-actions { display: flex; gap: .5rem; }
 .setpoint-off { margin-top: .5rem; }

@@ -12,6 +12,17 @@ def _fresh_auth_state(monkeypatch):
     monkeypatch.setattr(appmod, "_session_store", None)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_history(monkeypatch, tmp_path_factory):
+    """Pages roll up and read the history database; give every test an empty
+    one so none reads or writes the developer's own (~/.config/hearthmage)."""
+    import hearthmage.app as appmod
+    from hearthmage.history import HistoryStore
+
+    path = tmp_path_factory.mktemp("history") / "history.db"
+    monkeypatch.setattr(appmod, "history", HistoryStore(str(path)))
+
+
 def _is_local_address(address):
     """True for a Unix socket path or a loopback IP (127.0.0.0/8, ::1)."""
     import ipaddress

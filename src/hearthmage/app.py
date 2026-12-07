@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import Path
@@ -1798,6 +1798,45 @@ def _zone_energy_view(room, price: float) -> dict:
     }
 
 
+_HEAT_DAYS = 7  # daily bars on the energy page
+_HEAT_MONTHS = 6  # monthly bars
+
+
+def _month_back(day: date, months: int) -> date:
+    """The first day of the month ``months`` before ``day``'s month."""
+    index = day.year * 12 + day.month - 1 - months
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def _zone_heating_view(room, price: float, watts: int | None, today: date) -> dict:
+    """Estimated heating for one zone: hours the room was below its target, per
+    day and per month (newest first), and kWh and cost when its power is set."""
+    months = [_month_back(today, back) for back in range(_HEAT_MONTHS)]
+    since = datetime.combine(months[-1], datetime.min.time()).timestamp()
+    by_day = _by_day(history.hourly_series(room.id, since))
+    days = [by_day.get(today - timedelta(days=back), {}).get("heat_seconds", 0.0) / 3600
+            for back in range(_HEAT_DAYS)]
+    month_hours = [
+        sum(d["heat_seconds"] for day_, d in by_day.items() if (day_.year, day_.month) == (m.year, m.month)) / 3600
+        for m in months
+    ]
+    view = {
+        "has_history": bool(by_day),
+        "watts": watts,
+        "days": days,
+        "months": month_hours,
+        "month_labels": [m.strftime("%b") for m in months],
+        "today_hours": days[0],
+        "week_hours": sum(days),
+    }
+    if watts:
+        view["today_kwh"] = days[0] * watts / 1000
+        view["week_kwh"] = sum(days) * watts / 1000
+        view["today_cost"] = cost(view["today_kwh"], price)
+        view["week_cost"] = cost(view["week_kwh"], price)
+    return view
+
+
 @app.get("/energy", response_class=HTMLResponse)
 def energy_page(request: Request, client: HearthClient = Depends(get_client)) -> HTMLResponse:
     rooms, error = _safe_rooms(client)
@@ -1813,9 +1852,19 @@ def _energy_response(
     status_code: int = 200,
 ) -> HTMLResponse:
     """The energy page. ``form`` re-shows a rejected price form (``price_input``,
-    ``price_error``). Without a ``client`` no refresh is started."""
+    ``price_error``) or power form (``watts_values``, ``watts_errors``).
+    Without a ``client`` no refresh is started."""
     price = settings.price_per_kwh
-    zones = [_zone_energy_view(r, price) for r in rooms]
+    watts = settings.zone_watts
+    today = date.today()
+    history.roll_up()  # heating time up to the current hour
+    zones = [
+        {**_zone_energy_view(r, price), "heating": _zone_heating_view(r, price, watts.get(r.id), today)}
+        for r in rooms
+    ]
+    powered = [z["heating"] for z in zones if z["heating"]["watts"]]
+    est_today = sum(h["today_kwh"] for h in powered)
+    est_week = sum(h["week_kwh"] for h in powered)
     home_today = sum(z["today_kwh"] for z in zones if z["has_data"])
     home_week = sum(z["week_kwh"] for z in zones if z["has_data"])
     # Kick off a background refresh so the next visit reflects awake radiators.
@@ -1833,6 +1882,11 @@ def _energy_response(
             "home_week_kwh": home_week,
             "home_today_cost": cost(home_today, price),
             "home_week_cost": cost(home_week, price),
+            "powered": len(powered),
+            "est_today_kwh": est_today,
+            "est_week_kwh": est_week,
+            "est_today_cost": cost(est_today, price),
+            "est_week_cost": cost(est_week, price),
             **(form or {}),
         },
         status_code=status_code,
@@ -1852,6 +1906,27 @@ def save_price(request: Request, price_per_kwh: str = Form("")) -> Response:
         form = {"price_input": price_per_kwh, "price_error": str(exc)}
         return _energy_response(request, None, rooms, error, form, status_code=400)
     return RedirectResponse("/energy", status_code=303)
+
+
+@app.post("/settings/watts")
+async def save_watts(request: Request, client: HearthClient = Depends(get_client)) -> Response:
+    form = await request.form()
+    watts: dict[str, str] = {}
+    for key, value in form.items():
+        zone_id = key[len("watts_"):]
+        if key.startswith("watts_") and zone_id.isascii() and zone_id.isdigit():
+            watts[zone_id] = str(value)  # keys and values are checked by the settings
+    try:
+        settings.set_zone_watts(watts)
+    except InvalidSetting as exc:
+
+        def rejected() -> HTMLResponse:  # nothing was saved: show what was typed
+            rooms, error = _safe_rooms(client)
+            shown = {"watts_values": watts, "watts_errors": {exc.field: str(exc)}}
+            return _energy_response(request, None, rooms, error, shown, status_code=400)
+
+        return await run_in_threadpool(rejected)
+    return RedirectResponse("/energy#power", status_code=303)
 
 
 # ---- weekly schedule ----------------------------------------------------

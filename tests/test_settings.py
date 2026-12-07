@@ -796,3 +796,45 @@ def test_zone_names_reject_directional_marks(tmp_path, mark):
     s = Settings(str(tmp_path / "c.json"), env={})
     with pytest.raises(InvalidSetting):
         s.set_zone_names({"1": f"a{mark}b"})
+
+
+# ---- radiator power -------------------------------------------------------
+
+
+def test_zone_watts_persist_and_blank_clears(tmp_path):
+    path = str(tmp_path / "c.json")
+    s = Settings(path, env={})
+    assert s.zone_watts == {}
+    s.set_zone_watts({"1": "1500", "02": " 800 ", "3": ""})
+    assert Settings(path, env={}).zone_watts == {"1": 1500, "2": 800}
+    s.set_zone_watts({"1": ""})
+    assert Settings(path, env={}).zone_watts == {"2": 800}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"1": "0"}, {"1": "20001"}, {"1": "-5"}, {"1": "1.5"}, {"1": "1e3"}, {"1": "abc"},
+     {"1": "١٥٠٠"}, {"1": True}, {"1": 1500.0}, {"1": None}, {"abc": "1500"},
+     {"0": "1500"}, {"1": "100", "01": "200"}],
+)
+def test_set_zone_watts_rejects_bad_values_and_saves_nothing(tmp_path, bad):
+    from hearthmage.settings import InvalidSetting
+
+    s = Settings(str(tmp_path / "c.json"), env={})
+    s.set_zone_watts({"2": "800"})
+    with pytest.raises(InvalidSetting):
+        s.set_zone_watts({"3": "900", **bad})
+    assert s.zone_watts == {"2": 800}
+
+
+def test_zone_watts_leaves_out_a_bad_stored_value(tmp_path):
+    import json
+
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"zone_watts": {"1": 1500, "2": "lots", "x": 5, "3": 99999, "4": True}}))
+    assert Settings(str(path), env={}).zone_watts == {"1": 1500}
+    path.write_text(json.dumps({"zone_watts": [1500]}))
+    s = Settings(str(path), env={})
+    assert s.zone_watts == {}
+    s.set_zone_watts({"1": "700"})  # a stored non-object is replaced, not crashed on
+    assert s.zone_watts == {"1": 700}

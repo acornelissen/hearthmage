@@ -44,6 +44,8 @@ _BIDI_CONTROLS = (
     set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A)) | {0x200E, 0x200F, 0x061C}
 )
 _MAX_PRICE = 100.0
+_MAX_WATTS = 20000  # per zone; a zone may have several radiators
+_WATTS_RE = re.compile(r"[0-9]{1,5}\Z")
 _TOPIC_RULE = (
     f"Use up to {_MAX_TOPIC} letters, digits, dashes, underscores and slashes, "
     "with no slash at the start or end and none doubled."
@@ -105,6 +107,32 @@ def clean_zone_names(names: Mapping) -> dict[str, str]:
         if key in cleaned:
             raise InvalidSetting(f"name_{zid}", f"Zone {key} appears twice.")
         cleaned[key] = check_zone_name(zid, name)
+    return cleaned
+
+
+def check_zone_watts(zone_id, value) -> int | None:
+    """A zone's radiator power as whole watts, None for blank (clears it), or
+    InvalidSetting. Takes the form's text or a stored number."""
+    field = f"watts_{zone_id}"
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+        value = int(value) if _WATTS_RE.match(value) else None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_WATTS:
+        raise InvalidSetting(field, f"Enter zone {zone_id!s:.10}'s power as whole watts, 1 to {_MAX_WATTS}, or leave it blank.")
+    return value
+
+
+def clean_zone_watts(watts: Mapping) -> dict[str, int | None]:
+    """Every power checked and every key normalised, or InvalidSetting for the
+    first bad one. None stays (it clears a power)."""
+    cleaned: dict[str, int | None] = {}
+    for zid, value in watts.items():
+        key = check_zone_key(zid)
+        if key in cleaned:
+            raise InvalidSetting(f"watts_{zid}", f"Zone {key} appears twice.")
+        cleaned[key] = check_zone_watts(zid, value)
     return cleaned
 
 
@@ -516,6 +544,38 @@ class Settings:
         price = check_price(price_per_kwh)  # InvalidSetting before anything changes
         with self._lock:
             self._data["price_per_kwh"] = price
+            self._save()
+
+    @property
+    def zone_watts(self) -> dict[str, int]:
+        """Radiator power per zone in watts, for the heating cost estimate.
+        A stored value that fails the form's rules is left out."""
+        with self._lock:
+            stored = self._data.get("zone_watts")
+            stored = dict(stored) if isinstance(stored, dict) else {}
+        watts: dict[str, int] = {}
+        for zid, value in stored.items():
+            try:
+                checked = check_zone_watts(zid, value)
+                if checked is not None:
+                    watts[check_zone_key(zid)] = checked
+            except InvalidSetting:
+                continue
+        return watts
+
+    def set_zone_watts(self, watts: Mapping) -> None:
+        """Apply several zones' radiator power with one save. Blank clears.
+        Raises InvalidSetting, before anything changes, for a bad zone or value."""
+        checked = clean_zone_watts(watts)
+        with self._lock:
+            stored = self._data.get("zone_watts")
+            if not isinstance(stored, dict):
+                stored = self._data["zone_watts"] = {}
+            for zid, value in checked.items():
+                if value is None:
+                    stored.pop(zid, None)
+                else:
+                    stored[zid] = value
             self._save()
 
     def set_zone_name(self, zone_id: str, name: str) -> None:

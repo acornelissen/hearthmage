@@ -1741,6 +1741,100 @@ def test_save_price_persists_and_redirects(client: TestClient, tmp_path, monkeyp
     assert appmod.settings.price_per_kwh == 0.29
 
 
+# ---- heating time estimate and radiator power -----------------------------
+
+
+def _heated(appmod, zone, days_back, minutes, target=20.0):
+    """Log ``minutes`` of one-a-minute readings below target at noon that day."""
+    from datetime import datetime, timedelta
+
+    start = (datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+             - timedelta(days=days_back)).timestamp()
+    if days_back == 0:
+        start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    for i in range(minutes):
+        appmod.history.record_temp(zone, 17.0, target, ts=start + i * 60)
+    appmod.history.record_temp(zone, 21.0, target, ts=start + minutes * 60)  # reached it
+
+
+def test_zone_heating_view_counts_hours_below_target_per_day_and_month(tmp_path, monkeypatch):
+    from datetime import date
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    _heated(appmod, "1", 1, 90)
+    _heated(appmod, "1", 3, 30)
+    _heated(appmod, "1", 8, 60)  # older than the seven daily bars
+    appmod.history.roll_up()
+    room = Room("1", "Living Room", 19.0, 20.0, is_off=False, min_temp=5.0, max_temp=30.0)
+    view = appmod._zone_heating_view(room, 0.5, 2000, date.today())
+    assert view["days"] == [0.0, 1.5, 0.0, 0.5, 0.0, 0.0, 0.0]
+    assert (view["today_hours"], view["week_hours"]) == (0.0, 2.0)
+    assert (view["week_kwh"], view["week_cost"]) == (4.0, 2.0)
+    assert sum(view["months"]) == 3.0 and len(view["months"]) == len(view["month_labels"]) == 6
+    unpowered = appmod._zone_heating_view(room, 0.5, None, date.today())
+    assert unpowered["week_hours"] == 2.0 and "week_kwh" not in unpowered
+
+
+def test_month_back_crosses_the_year():
+    from datetime import date
+
+    import hearthmage.app as appmod
+
+    assert appmod._month_back(date(2026, 12, 7), 0) == date(2026, 12, 1)
+    assert appmod._month_back(date(2027, 2, 28), 5) == date(2026, 9, 1)
+
+
+def test_energy_page_shows_heating_estimate_without_radiator_readings(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_price(0.5)
+    appmod.settings.set_zone_watts({"1": "2000"})
+    _heated(appmod, "1", 1, 90)
+    resp = client.get("/energy")
+    assert resp.status_code == 200
+    assert "No radiator has reported energy use yet" in resp.text  # the reported part is unchanged
+    assert "Last 7 days about 3.0&nbsp;kWh" in resp.text and "(1.50)" in resp.text
+    assert "7 days 1.5&nbsp;h" in resp.text
+    assert "not a meter reading" in resp.text
+    assert 'name="watts_1"' in resp.text and 'value="2000"' in resp.text
+
+
+def test_energy_page_without_power_asks_for_it(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    _heated(appmod, "1", 1, 60)
+    resp = client.get("/energy")
+    assert "to turn heating time into kWh and cost" in resp.text
+    assert "7 days 1.0&nbsp;h" in resp.text and "about" not in resp.text.split("7 days 1.0&nbsp;h")[1][:40]
+
+
+def test_save_watts_persists_and_redirects(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    resp = client.post("/settings/watts", data={"watts_1": "1500", "watts_2": "", "other": "9"},
+                       follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/energy#power"
+    assert appmod.settings.zone_watts == {"1": 1500}
+
+
+@pytest.mark.parametrize("bad", ["0", "abc", "1.5", "20001", "-1"])
+def test_save_watts_rejects_bad_values_with_a_form_error(client: TestClient, tmp_path, monkeypatch, bad):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_zone_watts({"1": "900"})
+    resp = client.post("/settings/watts", data={"watts_1": bad}, follow_redirects=False)
+    assert resp.status_code == 400
+    assert 'id="watts_1_error" role="alert"' in resp.text
+    assert 'aria-describedby="watts_1_error"' in resp.text
+    assert f'value="{bad}"' in resp.text  # what was typed is kept
+    assert appmod.settings.zone_watts == {"1": 900}  # nothing was saved
+
+
+def test_save_watts_from_another_site_is_refused(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    resp = client.post("/settings/watts", data={"watts_1": "1500"},
+                       headers={"origin": "http://evil.example"}, follow_redirects=False)
+    assert resp.status_code == 403
+    assert appmod.settings.zone_watts == {}
+
+
 # ---- health / observability ---------------------------------------------
 
 
@@ -3789,6 +3883,7 @@ def test_failed_import_renders_the_normal_settings_page(tmp_path, monkeypatch):
         {"zone_names": {"abc": "x"}},
         {"price_per_kwh": -3},
         {"price_per_kwh": float("inf")},
+        {"zone_watts": {"1": 99999}},
     ],
 )
 def test_import_rejects_bad_topic_names_and_price(tmp_path, monkeypatch, config):
@@ -3891,7 +3986,7 @@ def test_import_with_a_huge_content_length_gets_the_settings_page_at_413(tmp_pat
     assert 'aria-describedby="import_error"' in resp.text
 
 
-@pytest.mark.parametrize("path", ["/settings/price", "/settings/names"])
+@pytest.mark.parametrize("path", ["/settings/price", "/settings/names", "/settings/watts"])
 def test_other_posts_are_capped_at_64_kib(tmp_path, monkeypatch, path):
     _mqtt_env(tmp_path, monkeypatch)
     resp = TestClient(app).post(path, content=b"name_1=" + b"A" * (70 * 1024),
