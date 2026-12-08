@@ -354,3 +354,16 @@ def test_does_not_read_the_clock(monkeypatch):
     rows = [r for d in (2, 4, 6) for r in short_day(d)]
     assert find_patterns(rows, NOW, utc) == find_patterns(rows, NOW, utc)
     assert patterns.WINDOW_DAYS == 14
+
+
+def test_never_reached_waits_for_a_stretch_still_going_on():
+    # Days 2 and 4 are finished stretches; the third runs into the hour in
+    # progress, so the room may yet get there: two days are not enough.
+    now = at(6, 11) + 600
+    rows = [r for d in (2, 4, 6) for r in short_day(d)]  # day 6: hours 8, 9, 10
+    assert "never_reached" not in kinds(rows, now=now)
+    # Later the target has changed with the room still short, and a finished
+    # hour follows the stretch: now it counts.
+    later = at(6, 13) + 600
+    rows.append(row(at(6, 11), setpoint_avg=16.0, current_avg=18.0, current_min=18.0, current_max=18.0))
+    assert "never_reached" in kinds(rows, now=later)

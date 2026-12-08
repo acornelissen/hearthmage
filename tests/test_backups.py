@@ -479,3 +479,37 @@ def test_restore_stores_a_good_location_rounded(tmp_path):
     config = {"location": {"latitude": 52.37, "longitude": "4.89"}}
     restore_bundle({"hearthmage_backup": 1, "config": config}, str(cfg), str(sched))
     assert json.loads(cfg.read_text())["location"] == {"latitude": 52.4, "longitude": 4.9}
+
+
+def test_build_bundle_leaves_the_location_out(tmp_path):
+    # It says roughly where the house is: it stays on the box, like the secrets.
+    cfg, sched = tmp_path / "config.json", tmp_path / "schedules.json"
+    cfg.write_text(json.dumps({"zone_names": {"1": "Lounge"}, "location": {"latitude": 52.1, "longitude": 5.1}}))
+    sched.write_text("{}")
+    bundle = build_bundle(str(cfg), str(sched))
+    assert "location" not in bundle["config"]
+    assert "52.1" not in json.dumps(bundle)
+    assert json.loads(cfg.read_text())["location"] == {"latitude": 52.1, "longitude": 5.1}  # file untouched
+
+
+def test_restore_keeps_the_stored_location_when_the_bundle_has_none(tmp_path):
+    cfg, sched = tmp_path / "config.json", tmp_path / "schedules.json"
+    cfg.write_text(json.dumps({"location": {"latitude": 52.1, "longitude": 5.1}}))
+    sched.write_text("{}")
+    bundle = build_bundle(str(cfg), str(sched))  # an export round trip
+    restore_bundle(bundle, str(cfg), str(sched))
+    assert json.loads(cfg.read_text())["location"] == {"latitude": 52.1, "longitude": 5.1}
+
+
+def test_restore_with_a_null_location_clears_it(tmp_path):
+    cfg, sched = tmp_path / "config.json", tmp_path / "schedules.json"
+    cfg.write_text(json.dumps({"location": {"latitude": 52.1, "longitude": 5.1}}))
+    restore_bundle({"hearthmage_backup": 1, "config": {"location": None}}, str(cfg), str(sched))
+    assert json.loads(cfg.read_text()).get("location") is None
+
+
+def test_restore_on_a_box_with_no_location_stays_offline(tmp_path):
+    cfg, sched = tmp_path / "config.json", tmp_path / "schedules.json"
+    cfg.write_text(json.dumps({"zone_names": {"1": "Lounge"}}))
+    restore_bundle({"hearthmage_backup": 1, "config": {"zone_names": {"1": "Den"}}}, str(cfg), str(sched))
+    assert "location" not in json.loads(cfg.read_text())

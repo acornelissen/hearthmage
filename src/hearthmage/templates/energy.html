@@ -100,9 +100,13 @@
           {% else %}Holding {{ '%g'|format(a.target) }}&nbsp;C one degree lower would cut this
             room&rsquo;s heating by {{ about }} {{ a.percent }}%. Set its
             <a href="#power">radiator power</a> to see this in kWh.{% endif %}
-          {% elif a.kind == 'preheat' %}From its usual unheated level the room takes {{ about }}
-            {{ a.minutes }}&nbsp;minutes to reach {{ '%g'|format(a.target) }}&nbsp;C. Start the
-            schedule that long before you need the room, not earlier.
+          {% elif a.kind == 'preheat' %}From its coldest unheated level this week the room takes
+            {{ about }} {{ a.minutes }}&nbsp;minutes to reach {{ '%g'|format(a.target) }}&nbsp;C.
+            Start the schedule that long before you need the room, not earlier; on a milder
+            day it gets there sooner.
+          {% elif a.kind == 'preheat_struggles' %}On the coldest nights this week the room could
+            barely reach {{ '%g'|format(a.target) }}&nbsp;C at full power. Letting it cool right
+            down overnight means a very long warm-up; a higher night setting may serve better.
           {% elif a.kind == 'coast' %}Once heating stops, the room stays within 1&nbsp;C of
             {{ '%g'|format(a.target) }}&nbsp;C for {{ about }} {{ a.minutes }}&nbsp;minutes. The
             schedule can stop heating that long before you leave the room.
@@ -113,8 +117,8 @@
         {% endfor %}
       </ul>
       {% if sv.advice and sv.advice[0].rough %}
-      <p class="hint">Learned from this room&rsquo;s history so far; the figures will firm up
-        as it collects more.</p>
+      <p class="hint"><strong>Approximate.</strong> The room&rsquo;s history gives only a rough
+        fit so far, so treat these figures as a guide. They firm up as more is logged.</p>
       {% endif %}
       {% endif %}
       {% if not z.has_data %}
@@ -173,6 +177,10 @@
         from this room&rsquo;s history{% if h.rough %} (a rough fit so far){% endif %}.{% elif h.method == 'learning' %}Learning this room from its history. Until then this is
         the time the room was below its target, holding it included.{% else %}Time the room was below its target, holding it included, until
         the app has learned this room.{% endif %}</p>
+      {% if h.gap_hours %}
+      <p class="hint">{{ h.gap_hours }} hour{{ '' if h.gap_hours == 1 else 's' }} in the last 7 days
+        had missing readings, so the 7-day figure may be low.</p>
+      {% endif %}
 
       {% set unit = 'hours at full power' if h.method == 'model' else 'hours below target' %}
       {% set hday_max = (h.days | max) or 1 %}

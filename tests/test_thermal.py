@@ -383,3 +383,57 @@ def test_hourly_baselines_use_the_outdoor_temperature_when_learned():
 
 def test_hourly_baselines_without_anything_to_go_on():
     assert hourly_baselines(NO_MODEL, [_row()]) == [None]
+
+
+def _hour_row(hour, covered=3600.0, target=20.0):
+    return {"hour": hour * 3600.0, "n": 200, "current_avg": 19.0, "current_min": 18.8, "current_max": 19.2,
+            "setpoint_avg": target, "heat_seconds": 1800.0, "covered_seconds": covered}
+
+
+def test_gap_hours_counts_missing_and_thinly_covered_hours():
+    from hearthmage.thermal import gap_hours
+
+    rows = [_hour_row(10), _hour_row(11, covered=1200.0), _hour_row(14), _hour_row(15)]  # 12 and 13 missing
+    assert gap_hours(rows, 10 * 3600.0, 16 * 3600.0) == 3
+
+
+def test_gap_hours_ignores_the_hour_in_progress_off_hours_and_old_rows():
+    from hearthmage.thermal import gap_hours
+
+    rows = [
+        _hour_row(5, covered=600.0),  # before the window
+        _hour_row(10),
+        _hour_row(11, covered=600.0, target=0.0),  # target off: nothing was heating
+        _hour_row(12, covered=None),  # rolled up before coverage was recorded
+        _hour_row(13, covered=600.0),  # the hour in progress
+    ]
+    assert gap_hours(rows, 10 * 3600.0, 13 * 3600.0 + 900) == 0
+    assert gap_hours([], 0.0, 1e9) == 0
+
+
+def test_a_huge_int_in_a_stored_model_is_refused():
+    from hearthmage.thermal import RoomModel
+
+    assert RoomModel.from_dict({"version": 1, "confidence": "none", "warm_episodes": 0,
+                                "cool_episodes": 0, "warm_rate": 10**400}) is None
+
+
+def test_gap_hours_counts_an_outage_at_the_start_of_the_window():
+    from hearthmage.thermal import gap_hours
+
+    # A month of log, but nothing for the first three days of the week.
+    now = 500_000 * 3600
+    since = now - 7 * 86400
+    rows = [_hour_row(h) for h in range(500_000 - 30 * 24, 500_000)
+            if not since <= h * 3600 < since + 3 * 86400]
+    assert gap_hours(rows, since, now) == 72
+    # Older history but none at all this week: every finished hour is missing.
+    old = [r for r in rows if r["hour"] < since]
+    assert gap_hours(old, since, now) == 7 * 24
+
+
+def test_gap_hours_does_not_count_missing_hours_while_the_room_was_off():
+    from hearthmage.thermal import gap_hours
+
+    rows = [_hour_row(10, target=0.0), _hour_row(14, target=0.0), _hour_row(15)]  # 11-13 missing, off before
+    assert gap_hours(rows, 10 * 3600.0, 16 * 3600.0) == 0

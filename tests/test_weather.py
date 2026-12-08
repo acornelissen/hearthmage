@@ -81,7 +81,7 @@ def test_latitude_is_rounded_to_a_tenth(value, expected):
 
 
 @pytest.mark.parametrize("value", [
-    True, False, None, "", "abc", "nan", "inf", "1e1", "1_0", "52,1", "٥٢", "90.1", "-91",
+    True, False, None, "", "abc", "nan", "inf", "1e1", "1_0", "52,,1", "5,2,1", ",5", "٥٢", "90.1", "-91",
     float("nan"), float("inf"), -float("inf"), 91, 10**400, [52.0],
 ])
 def test_latitude_refuses_bad_values(value):
@@ -336,3 +336,9 @@ def test_a_trickling_reply_is_cut_at_the_deadline(monkeypatch, head, trickle):
     with pytest.raises(WeatherError, match="took too long"):
         weather._get("/v1/forecast")
     assert time.monotonic() - started < 2.0  # the deadline (1 s) plus a margin
+
+
+@pytest.mark.parametrize("text, want", [("52,14", 52.1), ("-0,04", 0.0), (" 5,1 ", 5.1), ("+52,1", 52.1)])
+def test_a_decimal_comma_is_read_as_a_point(text, want):
+    assert check_latitude(text) == want
+    assert check_longitude(text) == want

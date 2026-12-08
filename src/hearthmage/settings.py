@@ -380,6 +380,12 @@ class Settings:
         return os.path.join(directory, "history.db")
 
     @property
+    def models_path(self) -> str:
+        """Where the learned room models are cached (next to the config)."""
+        directory = os.path.dirname(self._path) or "."
+        return os.path.join(directory, "models.json")
+
+    @property
     def sync_path(self) -> str:
         """Where per-zone schedule-sync status is persisted (next to the config)."""
         directory = os.path.dirname(self._path) or "."

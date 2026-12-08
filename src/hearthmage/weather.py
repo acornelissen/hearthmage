@@ -45,8 +45,8 @@ _MAX_TS = 2**34  # year 2514; keeps a stray huge number out of SQLite
 _MIN_TEMP = -90.0
 _MAX_TEMP = 60.0
 # Plain decimal text only: float() would also take "nan", "1e3", "1_0" and
-# non-ASCII digits.
-_COORD_RE = re.compile(r"[+-]?[0-9]{1,3}(\.[0-9]{1,12})?\Z")
+# non-ASCII digits. A decimal comma is taken as a point ("52,1").
+_COORD_RE = re.compile(r"[+-]?[0-9]{1,3}([.,][0-9]{1,12})?\Z")
 _now = time.time  # indirection so tests can move the clock
 
 
@@ -64,7 +64,7 @@ def _invalid(field: str, message: str) -> Exception:
 def _coordinate(value, limit: float, field: str, message: str) -> float:
     if isinstance(value, str):
         text = value.strip()
-        value = float(text) if _COORD_RE.match(text) else None
+        value = float(text.replace(",", ".")) if _COORD_RE.match(text) else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _invalid(field, message)
     # Compared before float(): NaN and infinity fail it, and float() would

@@ -9,7 +9,8 @@ Patterns, over the last ``WINDOW_DAYS`` days:
 
 - never_reached: the room stayed well under its target for hours, on several
   days, and did not get there before the target changed (a slow warm-up that
-  gets there does not count)
+  gets there does not count, nor does a stretch still going on at the newest
+  hour: it may yet get there)
 - overnight_heating: the room sat below its target for a good while between
   00:00 and 05:00 (so the radiator was heating)
 - idle_target: the target sat far below the room for a week (information only)
@@ -88,7 +89,7 @@ def find_patterns(
     """
     usable = _window(rows, now)
     found = [
-        _never_reached(usable, local_time),
+        _never_reached(usable, now, local_time),
         _overnight_heating(usable, local_time),
         _idle_target(usable, now, local_time),
         _long_hold(usable, local_time),
@@ -142,7 +143,7 @@ def _runs(rows: list[dict], fits) -> list[list[dict]]:
     return runs
 
 
-def _never_reached(rows: list[dict], local_time: LocalTime) -> Pattern | None:
+def _never_reached(rows: list[dict], now: float, local_time: LocalTime) -> Pattern | None:
     def far_below(r: dict) -> bool:
         return (
             _is_target(r)
@@ -168,6 +169,8 @@ def _never_reached(rows: list[dict], local_time: LocalTime) -> Pattern | None:
     days: set[date] = set()
     gaps: list[float] = []
     for run in _runs(rows, far_below):
+        if run[-1]["hour"] + 2 * HOUR > now:
+            continue  # runs into the hour in progress: wait for it to end
         if len(run) < SHORT_STRETCH_HOURS or reached_later(run):
             continue
         days.add(_day(run[0], local_time))

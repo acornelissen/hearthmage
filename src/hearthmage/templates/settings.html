@@ -200,8 +200,8 @@
         <div class="field-grid">
           <div class="field">
             <label class="field-label" for="latitude">Latitude</label>
-            <input class="field-input" id="latitude" name="latitude" type="number"
-                   step="any" min="-90" max="90" placeholder="52.1" autocomplete="off"
+            <input class="field-input" id="latitude" name="latitude" type="text"
+                   inputmode="decimal" maxlength="20" placeholder="52.1" autocomplete="off"
                    value="{{ latitude_input }}"
                    {% if latitude_error %}aria-invalid="true" aria-describedby="latitude_error"{% endif %}
                    {% if focus == 'latitude' %}autofocus{% endif %}>
@@ -211,8 +211,8 @@
           </div>
           <div class="field">
             <label class="field-label" for="longitude">Longitude</label>
-            <input class="field-input" id="longitude" name="longitude" type="number"
-                   step="any" min="-180" max="180" placeholder="5.1" autocomplete="off"
+            <input class="field-input" id="longitude" name="longitude" type="text"
+                   inputmode="decimal" maxlength="20" placeholder="5.1" autocomplete="off"
                    value="{{ longitude_input }}"
                    {% if longitude_error %}aria-invalid="true" aria-describedby="longitude_error"{% endif %}
                    {% if focus == 'longitude' %}autofocus{% endif %}>
@@ -227,7 +227,12 @@
           fetching; outdoor temperatures already collected are kept.{% endif %}</p>
         {% if location_set %}
         <p class="hint">{% if outdoor_now %}Latest outdoor reading {{ '%.1f'|format(outdoor_now.temp) }}&nbsp;&deg;C,
-          {{ outdoor_now.when }}.{% else %}No outdoor reading yet.{% endif %}</p>
+          {{ outdoor_now.when }}.{% else %}No outdoor reading yet.{% endif %}
+          {% if outdoor_fetch and not outdoor_fetch.error %}Last checked {{ outdoor_fetch.when }}.{% endif %}</p>
+        {% if outdoor_fetch and outdoor_fetch.error %}
+        <p class="error" role="status">The last check, {{ outdoor_fetch.when }}, failed:
+          {{ outdoor_fetch.error }} HearthMage tries again within the hour.</p>
+        {% endif %}
         {% endif %}
       </form>
     </section>

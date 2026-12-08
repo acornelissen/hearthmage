@@ -30,7 +30,7 @@ from starlette.concurrency import run_in_threadpool
 
 from hearthmage import weather
 from hearthmage.advice import room_advice
-from hearthmage.atomicio import remove_stale_temp_files
+from hearthmage.atomicio import remove_stale_temp_files, write_json_atomic
 from hearthmage.auth import (
     IDLE_SECONDS,
     LoginThrottle,
@@ -67,7 +67,7 @@ from hearthmage.settings import (
     parse_port,
 )
 from hearthmage.sync_store import SyncStore
-from hearthmage.thermal import NO_MODEL, RoomModel, fit_room, heating_hours
+from hearthmage.thermal import NO_MODEL, RoomModel, fit_room, gap_hours, heating_hours
 from hearthmage.waste import WasteDetector, status_diff
 
 BASE_DIR = Path(__file__).parent
@@ -98,7 +98,7 @@ async def _lifespan(_app: FastAPI):
     # this covers the ones that are rarely written. history.py does its own.
     tighten_data_files([
         settings.config_file, settings.schedules_path, settings.sync_path, settings.holiday_path,
-        settings.sessions_path, settings.cache_path, settings.energy_path,
+        settings.sessions_path, settings.cache_path, settings.energy_path, settings.models_path,
     ])
     # A stop mid-write leaves a temp file behind (one from config.json holds
     # the secrets); every store lives next to the config file.
@@ -108,6 +108,11 @@ async def _lifespan(_app: FastAPI):
         logging.getLogger("hearthmage.app").info("removed %d leftover temp file(s)", removed)
     if settings.auth_enabled:
         _sessions()  # load now: seeds the throttle's known addresses
+    try:
+        _load_models()  # what the last run learned, so pages need not wait for a fit
+        _forget_another_places_data()
+    except Exception:  # noqa: BLE001 - a cache and a tidy-up: never worth failing to start
+        _fit_log.exception("could not load the stored room models")
     _start_weather_loop()  # only with a location set (and never in fake mode)
     yield
 
@@ -1302,7 +1307,12 @@ def _location_view() -> dict:
         temp = history.outdoor_series(latest).get(latest)
         if temp is not None:
             outdoor_now = {"temp": temp, "when": f"{datetime.fromtimestamp(latest):%a %d %b, %H:%M}"}
+    status = _weather_status
+    fetch = None
+    if status is not None and location is not None and status[2] == location:
+        fetch = {"when": f"{datetime.fromtimestamp(status[0]):%a %d %b, %H:%M}", "error": status[1]}
     return {
+        "outdoor_fetch": fetch,
         "latitude_input": "" if location is None else f"{location[0]:g}",
         "longitude_input": "" if location is None else f"{location[1]:g}",
         "location_set": location is not None,
@@ -1475,6 +1485,9 @@ _weather_lock = threading.Lock()
 _outdoor_lock = threading.Lock()
 _weather_started = False
 _weather_warned_at: float | None = None  # monotonic; only the weather thread touches it
+# The last fetch, for the Settings page: (wall time, None or weather.py's short
+# failure message, the location it was for). Replaced whole, never mutated.
+_weather_status: tuple[float, str | None, tuple[float, float]] | None = None
 
 
 def _start_weather_loop() -> None:
@@ -1511,8 +1524,7 @@ def _fetch_weather(now: float) -> None:
         moved = history.outdoor_place() not in (None, location)
         history.record_outdoor(temps, place=location)  # drops another place's hours
     if moved:
-        with _models_lock:
-            _models.clear()  # they were fitted on the old place's temperatures
+        _forget_models()  # they were fitted on the old place's temperatures
 
 
 def _forget_outdoor_if_moved(before: tuple[float, float] | None) -> None:
@@ -1530,21 +1542,38 @@ def _forget_outdoor_if_moved(before: tuple[float, float] | None) -> None:
         if after == (before if stored_for is None else stored_for):
             return
         history.clear_outdoor()
-    with _models_lock:
-        _models.clear()
+    _forget_models()
+
+
+def _forget_another_places_data() -> None:
+    """At startup: the config may have been given another location while the
+    app was off (a hand edit, a restored file). Outdoor hours stored for
+    another place, and the models fitted on them, go now rather than at the
+    first fetch that succeeds. With no location set they stay."""
+    with _outdoor_lock:
+        location = settings.location
+        if location is None or history.outdoor_place() in (None, location):
+            return
+        history.clear_outdoor()
+    _forget_models()
 
 
 def _weather_cycle(now: float) -> None:
     """One fetch that never raises: a failure is a WARNING at most once an
     hour, with weather.py's short message (never the reply body)."""
-    global _weather_warned_at
+    global _weather_warned_at, _weather_status
+    location = settings.location
     try:
         _fetch_weather(now)
+        if location is not None and not settings.use_fake:
+            _weather_status = (now, None, location)
         return
     except weather.WeatherError as exc:
         message = str(exc)
     except Exception as exc:  # noqa: BLE001 - the loop must keep running
-        message = f"storing it failed ({type(exc).__name__})"
+        message = f"Could not store the temperatures ({type(exc).__name__})."
+    if location is not None:
+        _weather_status = (now, message, location)
     tick = _monotonic()
     if _weather_warned_at is None or tick - _weather_warned_at >= _WEATHER_WARN_EVERY:
         _weather_warned_at = tick
@@ -1563,9 +1592,87 @@ _FIT_DAYS = 30  # history a room model learns from
 _FIT_BUCKET = 600  # seconds per point it learns from
 _FIT_EVERY = 6 * 3600.0  # a zone's model is refitted at most this often
 _models: dict[str, tuple[float, RoomModel]] = {}  # zone -> (monotonic fit time, model)
-_models_lock = threading.Lock()  # guards _models and _fit_running
+_models_lock = threading.Lock()  # guards _models, _models_epoch and _fit_running
+_models_epoch = 0  # bumped when the models are forgotten: a fit begun before then is dropped
 _fit_running = False
 _fit_log = logging.getLogger("hearthmage.thermal")
+# models.json keeps the models across restarts: {"version": 1, "zones":
+# {zone: {"fitted_at": unix seconds, "model": RoomModel.to_dict()}}}. It is a
+# cache: anything odd in it is skipped and learned again.
+_MODELS_FILE_VERSION = 1
+_MODELS_FILE_MAX_BYTES = 64 * 1024
+_MODELS_MAX_AGE = 30 * 86400.0  # an older stored model is not shown
+_models_file_lock = threading.Lock()  # one snapshot-and-write at a time, in order
+_models_fitted_at: dict[str, float] = {}  # zone -> wall time of its fit; under _models_lock
+
+
+def _load_models() -> None:
+    """Fill the model cache from models.json at startup. A stored model is
+    shown at once and refitted when it is older than _FIT_EVERY, like one
+    fitted by this process. A missing, oversized or malformed file, entry or
+    model is skipped."""
+    if not _start_background:
+        return
+    path = settings.models_path
+    try:
+        if os.path.getsize(path) > _MODELS_FILE_MAX_BYTES:
+            return
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError, RecursionError):
+        return
+    zones = data.get("zones") if isinstance(data, dict) and data.get("version") == _MODELS_FILE_VERSION else None
+    if not isinstance(zones, dict):
+        return
+    now, tick = time.time(), _monotonic()
+    loaded: dict[str, tuple[float, float, RoomModel]] = {}
+    for zone, entry in zones.items():
+        if not (isinstance(zone, str) and zone.isascii() and zone.isdigit() and len(zone) <= 3):
+            continue
+        fitted_at = entry.get("fitted_at") if isinstance(entry, dict) else None
+        # Compared before any arithmetic: NaN, infinity and a huge int fail it.
+        if type(fitted_at) not in (int, float) or not now - _MODELS_MAX_AGE <= fitted_at <= now:
+            continue
+        age = now - fitted_at
+        model = RoomModel.from_dict(entry.get("model"))
+        if model is None:
+            continue
+        loaded[zone] = (tick - age, float(fitted_at), model)
+    with _models_lock:
+        for zone, (fit_tick, fitted_at, model) in loaded.items():
+            if zone not in _models:
+                _models[zone] = (fit_tick, model)
+                _models_fitted_at[zone] = fitted_at
+
+
+def _save_models() -> None:
+    """Write the model cache to models.json. A failed write is logged and
+    costs only a refit after the next restart."""
+    if not _start_background:
+        return
+    with _models_file_lock:
+        with _models_lock:
+            zones = {
+                zone: {"fitted_at": _models_fitted_at[zone], "model": model.to_dict()}
+                for zone, (_, model) in _models.items()
+                if zone in _models_fitted_at
+            }
+        try:
+            write_json_atomic(settings.models_path, {"version": _MODELS_FILE_VERSION, "zones": zones})
+        except Exception:  # noqa: BLE001 - a cache: never worth failing for
+            _fit_log.warning("could not save the room models", exc_info=True)
+
+
+def _forget_models() -> None:
+    """Drop every learned model, in memory and on disk (the outdoor
+    temperatures they were fitted on belong to another place). A fit running
+    now is discarded when it finishes."""
+    global _models_epoch
+    with _models_lock:
+        _models.clear()
+        _models_fitted_at.clear()
+        _models_epoch += 1
+    _save_models()
 
 
 def _room_model(zone: str) -> RoomModel | None:
@@ -1601,15 +1708,21 @@ def _start_fits(zones: list[str]) -> None:
         if not stale:
             return
         _fit_running = True
+        epoch = _models_epoch
     store = history  # the store as of now, for the whole run
 
     def run() -> None:
         global _fit_running
         try:
             for zone in stale:
-                model = _fit_zone(store, zone, time.time())
+                fitted_at = time.time()
+                model = _fit_zone(store, zone, fitted_at)
                 with _models_lock:
+                    if _models_epoch != epoch:
+                        return  # forgotten meanwhile: this fit used the old place's data
                     _models[zone] = (_monotonic(), model)
+                    _models_fitted_at[zone] = fitted_at
+            _save_models()
         finally:
             with _models_lock:
                 _fit_running = False
@@ -2063,7 +2176,7 @@ def _month_back(day: date, months: int) -> date:
 
 def _zone_heating_view(
     room, price: float, watts: int | None, today: date,
-    model: RoomModel | None = None, outdoor: dict | None = None,
+    model: RoomModel | None = None, outdoor: dict | None = None, now: float | None = None,
 ) -> dict:
     """Estimated heating for one zone per day and per month (newest first),
     and kWh and cost when its power is set. With a learned ``model`` (good or
@@ -2083,6 +2196,7 @@ def _zone_heating_view(
         except Exception:  # noqa: BLE001 - fall back to time below target
             _fit_log.exception("heating estimate failed for zone %s", room.id)
     by_day = _by_day(rows)
+    week_start = datetime.combine(today - timedelta(days=_HEAT_DAYS - 1), datetime.min.time()).timestamp()
     days = [by_day.get(today - timedelta(days=back), {}).get("heat_seconds", 0.0) / 3600
             for back in range(_HEAT_DAYS)]
     month_hours = [
@@ -2093,6 +2207,7 @@ def _zone_heating_view(
         "has_history": bool(by_day),
         "method": method,
         "rough": method == "model" and model.confidence == "rough",
+        "gap_hours": gap_hours(rows, week_start, now if now is not None else time.time()),
         "watts": watts,
         "days": days,
         "months": month_hours,
@@ -2157,7 +2272,7 @@ def _energy_response(
         model = _room_model(r.id)
         zones.append({
             **_zone_energy_view(r, price),
-            "heating": _zone_heating_view(r, price, watts.get(r.id), today, model, outdoor),
+            "heating": _zone_heating_view(r, price, watts.get(r.id), today, model, outdoor, now),
             "savings": _zone_savings_view(r, model, watts.get(r.id), price, outdoor, now),
         })
     powered = [z["heating"] for z in zones if z["heating"]["watts"]]

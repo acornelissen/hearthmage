@@ -628,7 +628,7 @@ def test_startup_makes_the_apps_own_data_files_private(monkeypatch):
         pass
     s = appmod.settings
     assert seen == [[s.config_file, s.schedules_path, s.sync_path, s.holiday_path,
-                     s.sessions_path, s.cache_path, s.energy_path]]
+                     s.sessions_path, s.cache_path, s.energy_path, s.models_path]]
 
 
 def test_startup_removes_leftover_temp_files_next_to_the_config(monkeypatch):
@@ -4545,7 +4545,9 @@ def test_energy_page_with_a_learned_model_counts_holding_the_target(client: Test
     # a week, 42 kWh, 21.00.
     assert "Holding 20&nbsp;C one degree lower" in save
     assert "would save roughly 42.0&nbsp;kWh a\n            week (21.00)." in save
-    assert "roughly\n            335&nbsp;minutes to reach 20&nbsp;C" in save  # preheat from 14 C
+    assert "From its coldest unheated level this week" in save
+    assert "roughly 335&nbsp;minutes to reach 20&nbsp;C" in save  # preheat from 14 C
+    assert "<strong>Approximate.</strong>" in resp.text  # a rough fit is marked as one
     assert "roughly 45&nbsp;minutes" in save  # coast down 1 C
     advice = save[save.index("Turn it down one degree"):save.index("before you leave the room")]
     assert "about" not in advice  # a rough model says "roughly" (patterns around it may say "about")
@@ -4622,8 +4624,255 @@ def test_energy_page_starts_a_background_fit_and_uses_it(client: TestClient, tmp
         if appmod._room_model("1") is not None:
             break
         time.sleep(0.02)
+    _fit_and_wait(appmod, [])  # the thread has stored the model before the test's settings go away
     assert isinstance(appmod._room_model("1"), RoomModel)
     assert len(seen) == 1 and seen[0][0][0][1:] == (18.0, 20.0) and len(seen[0][1]) == 1
     client.get("/energy")
-    time.sleep(0.05)
+    _fit_and_wait(appmod, [])
     assert len(seen) == 1  # fitted less than six hours ago: not again
+
+
+# ---- follow-ups: fetch status, comma decimals, export, stored models -------
+
+def test_save_location_accepts_a_decimal_comma(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    resp = client.post("/settings/location", data={"latitude": "52,37", "longitude": "-4,89"},
+                       follow_redirects=False)
+    assert resp.status_code == 303
+    assert appmod.settings.location == (52.4, -4.9)
+    page = client.get("/settings").text
+    # A number field refuses a comma in some browsers: these are text fields.
+    assert 'id="latitude" name="latitude" type="text"' in page
+    assert 'inputmode="decimal"' in page
+
+
+def test_settings_page_shows_when_the_outdoor_temperature_was_last_checked(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    assert "Last checked" not in client.get("/settings").text  # nothing fetched yet
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: {7200: 4.0})
+    appmod._weather_cycle(1_800_000_000.0)
+    page = client.get("/settings").text
+    assert "Last checked" in page and "failed" not in page
+
+
+def test_settings_page_shows_a_failed_outdoor_check(client: TestClient, tmp_path, monkeypatch):
+    from hearthmage.weather import WeatherError
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    monkeypatch.setattr(appmod, "_weather_warned_at", None)
+
+    def failing(lat, lon, past_days):
+        raise WeatherError("The weather service answered HTTP 503.")
+
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", failing)
+    appmod._weather_cycle(1_800_000_000.0)
+    page = client.get("/settings").text
+    assert "failed:\n          The weather service answered HTTP 503. HearthMage tries again within the hour." in page
+    assert "Last checked" not in page
+    # The status is for one place: after a move it says nothing about the new one.
+    appmod.settings.set_location("40.0", "3.0")
+    assert "HTTP 503" not in client.get("/settings").text
+
+
+def test_no_fetch_status_without_a_location(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod._weather_cycle(1_800_000_000.0)
+    assert appmod._weather_status is None
+
+
+def test_export_leaves_the_location_out(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    resp = client.get("/settings/export")
+    assert resp.status_code == 200
+    assert "location" not in resp.json()["config"]
+    assert "52.1" not in resp.text
+
+
+def test_energy_page_says_when_hours_had_missing_readings(client: TestClient, tmp_path, monkeypatch):
+    import time
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    now = time.time()
+    hour = (int(now) // 3600 - 4) * 3600
+    # A reading every five minutes up to now, but one hour has only its first ten minutes.
+    ts = hour
+    while ts <= now:
+        if not hour + 2 * 3600 + 600 < ts < hour + 3 * 3600:
+            appmod.history.record_temp("1", 19.0, 21.0, ts=ts)
+        ts += 300
+    page = client.get("/energy").text
+    assert "1 hour in the last 7 days\n        had missing readings, so the 7-day figure may be low." in page
+
+
+def test_energy_page_has_no_gap_note_for_a_complete_log(client: TestClient, tmp_path, monkeypatch):
+    import time
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    now = time.time()
+    ts = (int(now) // 3600 - 4) * 3600
+    while ts <= now:
+        appmod.history.record_temp("1", 19.0, 21.0, ts=ts)
+        ts += 300
+    assert "had missing readings" not in client.get("/energy").text
+
+
+def _fit_and_wait(appmod, zones):
+    import time
+
+    appmod._start_fits(zones)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with appmod._models_lock:
+            if not appmod._fit_running:
+                return
+        time.sleep(0.01)
+    raise AssertionError("the fit did not finish")
+
+
+def test_fitted_models_are_stored_and_loaded_after_a_restart(tmp_path, monkeypatch):
+    import json
+    import os
+    import stat
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_start_background", True)
+    monkeypatch.setattr(appmod, "_fit_running", False)
+    monkeypatch.setattr(appmod, "_fit_zone", lambda store, zone, now: _rough_model())
+    _fit_and_wait(appmod, ["1"])
+    path = appmod.settings.models_path
+    assert path == str(tmp_path / "models.json")
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    stored = json.loads(open(path).read())
+    assert stored["zones"]["1"]["model"]["warm_rate"] == 2.0
+    # A new process: nothing in memory, then the file is read at startup.
+    monkeypatch.setattr(appmod, "_models", {})
+    monkeypatch.setattr(appmod, "_models_fitted_at", {})
+    appmod._load_models()
+    assert appmod._room_model("1") == _rough_model()
+    # It was fitted a moment ago, so it is not refitted straight away.
+    monkeypatch.setattr(appmod, "_fit_zone", lambda *a: (_ for _ in ()).throw(AssertionError("refitted")))
+    _fit_and_wait(appmod, ["1"])
+
+
+@pytest.mark.parametrize("content", [
+    "", "not json", "[]", '{"version": 2, "zones": {}}', '{"version": 1, "zones": []}',
+    '{"version": 1, "zones": {"1": 5, "x": {}, "9999": {}, "2": {"fitted_at": "now", "model": {}}}}',
+    '{"version": 1, "zones": {"1": {"fitted_at": NaN, "model": {}}}}',
+    '{"version": 1, "zones": {"1": {"fitted_at": 1e12, "model": {"version": 1, "confidence": "good"}}}}',
+    "[" * 100_000,
+])
+def test_a_bad_models_file_is_ignored(tmp_path, monkeypatch, content):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_start_background", True)
+    (tmp_path / "models.json").write_text(content)
+    appmod._load_models()
+    assert appmod._models == {}
+
+
+def test_stored_models_that_are_too_old_or_from_the_future_are_not_loaded(tmp_path, monkeypatch):
+    import json
+    import time
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_start_background", True)
+    model = _rough_model().to_dict()
+    now = time.time()
+    (tmp_path / "models.json").write_text(json.dumps({"version": 1, "zones": {
+        "1": {"fitted_at": now - 40 * 86400, "model": model},
+        "2": {"fitted_at": now + 3600, "model": model},
+        "3": {"fitted_at": now - 7 * 3600, "model": model},
+    }}))
+    appmod._load_models()
+    assert set(appmod._models) == {"3"}
+    # Older than the refit interval: shown now, and due for a refit.
+    assert appmod._monotonic() - appmod._models["3"][0] >= appmod._FIT_EVERY
+
+
+def test_forgetting_the_models_empties_the_file_and_drops_a_running_fit(tmp_path, monkeypatch):
+    import json
+    import threading
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_start_background", True)
+    monkeypatch.setattr(appmod, "_fit_running", False)
+    monkeypatch.setattr(appmod, "_fit_zone", lambda store, zone, now: _rough_model())
+    _fit_and_wait(appmod, ["1"])
+    started, release = threading.Event(), threading.Event()
+
+    def slow_fit(store, zone, now):
+        started.set()
+        release.wait(10)
+        return _rough_model()
+
+    monkeypatch.setattr(appmod, "_fit_zone", slow_fit)
+    appmod._start_fits(["2"])
+    assert started.wait(10)
+    appmod._forget_models()  # the location moved while zone 2 was being fitted
+    release.set()
+    _fit_and_wait(appmod, [])
+    assert appmod._models == {}
+    assert json.loads((tmp_path / "models.json").read_text())["zones"] == {}
+
+
+def test_nothing_is_stored_or_loaded_when_background_work_is_off(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    (tmp_path / "models.json").write_text("{}")
+    appmod._load_models()
+    appmod._forget_models()
+    assert (tmp_path / "models.json").read_text() == "{}"
+
+
+def test_a_huge_number_in_the_models_file_does_not_stop_startup(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_start_background", True)
+    big = "1" + "0" * 400
+    (tmp_path / "models.json").write_text('{"version": 1, "zones": {"1": {"fitted_at": %s, "model": {}}}}' % big)
+    appmod._load_models()
+    assert appmod._models == {}
+
+
+def test_a_failure_to_store_the_outdoor_temperature_reads_as_a_sentence(client: TestClient, tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    monkeypatch.setattr(appmod, "_weather_warned_at", None)
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: {7200: 4.0})
+
+    def boom(*a, **k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(appmod.history, "record_outdoor", boom)
+    appmod._weather_cycle(1_800_000_000.0)
+    page = " ".join(client.get("/settings").text.split())
+    assert "failed: Could not store the temperatures (OSError). HearthMage tries again" in page
+
+
+def test_startup_drops_outdoor_hours_and_models_from_another_place(tmp_path, monkeypatch):
+    # config.json was edited by hand to a new place while the app was off.
+    import json
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_start_background", True)
+    appmod.history.record_outdoor({7200: 4.0}, place=(52.1, 5.1))
+    (tmp_path / "models.json").write_text(json.dumps({"version": 1, "zones": {
+        "1": {"fitted_at": __import__("time").time() - 60, "model": _rough_model().to_dict()}}}))
+    appmod.settings.set_location("40.0", "3.0")
+    appmod._load_models()
+    assert "1" in appmod._models
+    appmod._forget_another_places_data()
+    assert appmod.history.outdoor_series() == {}
+    assert appmod._models == {}
+    assert json.loads((tmp_path / "models.json").read_text())["zones"] == {}
+
+
+def test_startup_keeps_outdoor_hours_and_models_for_the_same_or_no_place(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.history.record_outdoor({7200: 4.0}, place=(52.1, 5.1))
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), _rough_model())})
+    appmod._forget_another_places_data()  # no location set: fetching is paused, data stays
+    appmod.settings.set_location("52.1", "5.1")
+    appmod._forget_another_places_data()
+    assert appmod.history.outdoor_series() == {7200: 4.0}
+    assert "1" in appmod._models

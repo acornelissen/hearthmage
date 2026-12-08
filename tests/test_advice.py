@@ -171,3 +171,36 @@ def test_under_three_days_of_log_gives_no_weekly_figure():
     assert "degree_lower" not in items
     assert {"preheat", "coast"} <= set(items)  # these do not depend on how long the log is
     assert "degree_lower" not in by_kind(room_advice(GOOD, held_rows(count=48), None, None, now=NOW))
+
+
+def test_preheat_starts_from_the_coldest_unheated_level_of_the_week():
+    # With an outdoor fit the baseline follows the weather: 10 C outside for
+    # most of the week, 8 C on one cold night. The lead time must cover the
+    # cold night (baseline 9 C), not the usual one (10 C).
+    from dataclasses import replace
+
+    model = replace(GOOD, outdoor_offset=5.0, outdoor_gain=0.5)
+    rows = held_rows(target=15.0)
+    outdoor = {int(r["hour"]): 10.0 for r in rows}
+    usual = by_kind(room_advice(model, rows, 1000, 0.30, outdoor, now=NOW))["preheat"].minutes
+    for r in rows[:6]:
+        outdoor[int(r["hour"])] = 8.0
+    cold = by_kind(room_advice(model, rows, 1000, 0.30, outdoor, now=NOW))["preheat"].minutes
+    assert cold > usual
+
+
+def test_a_room_that_barely_gets_there_on_the_coldest_night_gets_words_not_minutes():
+    # Coldest baseline 9 C: full power tops out at 17 C, one degree above the
+    # 16 C target. The warm-up time there swings by hours for a small model
+    # error, so the advice says the room struggles and gives no minutes.
+    from dataclasses import replace
+
+    model = replace(GOOD, outdoor_offset=5.0, outdoor_gain=0.5)
+    rows = held_rows()
+    outdoor = {int(r["hour"]): 10.0 for r in rows}
+    for r in rows[:6]:
+        outdoor[int(r["hour"])] = 8.0
+    items = by_kind(room_advice(model, rows, 1000, 0.30, outdoor, now=NOW))
+    assert "preheat" not in items
+    assert items["preheat_struggles"].minutes is None
+    assert items["preheat_struggles"].target == 16.0

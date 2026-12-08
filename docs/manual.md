@@ -224,8 +224,14 @@ its target; until then it is the time the room was below its target, holding it
 included. Each room says
 which. **Ways to save** lists what the history suggests for that room, such as
 what one degree lower would save, how long the room takes to warm up, or a room
-that never reaches its target. Figures marked "roughly" come from a model that
-is still learning.
+that never reaches its target. The warm-up time is from the room's coldest
+unheated level of the week, so the room is warm in time on a cold morning; a
+room that can barely reach its target on the coldest nights is told so
+instead of being given a time.
+Advice marked **Approximate** comes from a rough fit of the room so far; treat
+its figures as a guide. If some hours in the last seven days had missing
+readings (a radiator out of radio range, or the app or hub off), the room says
+how many: its seven-day figure may then be low.
 
 Energy figures come from the radiators themselves and update in the background as
 each radiator wakes up, so a room may briefly show "No energy reading yet" or a
@@ -277,8 +283,10 @@ below. If you leave the broker host blank, the bridge stays off.
 **Save location** to have HearthMage fetch the outdoor temperature once an hour
 from api.open-meteo.com over HTTPS. Only the location, rounded to about 10 km,
 is sent. It sharpens the heating estimates and adds an outdoor line to the
-History charts. Clear both fields and save to stop; HearthMage then sends
-nothing outside your network.
+History charts. A decimal comma works too ("52,1"). The section shows when
+the outdoor temperature was last checked, or why the last check failed. Clear
+both fields and save to stop; HearthMage then sends nothing outside your
+network.
 
 **Signed-in devices** (only when a password is set). Lists every browser that
 is signed in: its name (like "Firefox on macOS"), its approximate network
@@ -293,8 +301,9 @@ without being used is signed out on its own.
 Tap **Export backup** to download a file with your settings and schedules.
 To restore, choose a backup file and tap **Restore**. HearthMage also snapshots
 every change automatically, and a restore snapshots the current state first, so
-it can be undone. (Exports never include your passwords — those stay on the
-server.)
+it can be undone. (Exports never include your passwords or your outdoor
+location; those stay on the server. A restore keeps the location already set
+there, unless the file is an older export that still carries one.)
 
 ## Home Assistant
 

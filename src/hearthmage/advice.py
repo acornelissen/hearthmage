@@ -6,8 +6,12 @@ Three kinds of advice (``Advice.kind``):
 - ``degree_lower``: what holding the room one degree lower would save per week.
   A log shorter than the week is scaled up to one; under ``MIN_LOG_DAYS`` of
   log there is too little to go on and this item is left out.
-- ``preheat``: how long the room needs to warm from its usual unheated level
-  to its usual target, so a schedule starts that long before it is needed.
+- ``preheat``: how long the room needs to warm from its coldest unheated level
+  of the week to its usual target, so a schedule starts that long before it
+  is needed and the room is warm in time on a cold morning too.
+- ``preheat_struggles``: given in its place, without minutes, when full power
+  tops out less than ``PREHEAT_MIN_HEADROOM`` above the target on the coldest
+  night: the warm-up time is then hours long and swings with any model error.
 - ``coast``: how long the room stays within 1 C of its target once heating
   stops, so heating can stop that long before the room is vacated. Left out
   when the room's usual unheated level sits within ``COAST_MIN_MARGIN`` of
@@ -45,13 +49,17 @@ COAST_DROP = 1.0  # C: "within 1 C of the target"
 # few tenths of a degree in the week's baseline; at this margin it is at
 # most tau*ln(2) and moves about tau/2 per degree.
 COAST_MIN_MARGIN = 1.0
+# Preheat minutes are given only when full power can hold the room at least
+# this far above the target from its coldest baseline. Closer, the time
+# tau*ln((c-from)/(c-to)) moves by hours per degree of error in the ceiling c.
+PREHEAT_MIN_HEADROOM = 2.0
 MINUTE_STEP = 5  # minutes are rounded to this
 _HOUR = 3600
 
 
 @dataclass(frozen=True)
 class Advice:
-    kind: str  # "degree_lower" | "preheat" | "coast"
+    kind: str  # "degree_lower" | "preheat" | "preheat_struggles" | "coast"
     title: str
     detail: str
     rough: bool
@@ -95,7 +103,7 @@ def room_advice(
 
     items = [
         _degree_lower(model, rows, held, outdoor, target, watts, price, rough),
-        _preheat(model, target, usual_baseline, rough),
+        _preheat(model, target, min(known), rough),
         _coast(model, target, usual_baseline, rough),
     ]
     return [item for item in items if item is not None]
@@ -161,14 +169,25 @@ def _degree_lower(model, rows, held, outdoor, target, watts, price, rough) -> Ad
 
 
 def _preheat(model, target, baseline, rough) -> Advice | None:
+    rise = model.full_power_rise
+    if rise is not None and target > baseline and baseline + rise - target < PREHEAT_MIN_HEADROOM:
+        return Advice(
+            kind="preheat_struggles",
+            title="Slow to warm on cold nights",
+            detail=f"On the coldest nights this week the room could barely reach {target:g} C at full power. "
+            "Letting it cool right down overnight means a very long warm-up; a higher night setting "
+            "may serve better.",
+            rough=rough,
+            target=target,
+        )
     minutes = _round_minutes(preheat_minutes(model, baseline, target, baseline))
     if minutes is None or minutes <= 0:
         return None
     return Advice(
         kind="preheat",
         title="Start heating later",
-        detail=f"From its usual unheated level the room needs about {minutes} minutes to reach {target:g} C. "
-        "Start the schedule that long before the room is needed, not earlier.",
+        detail=f"From its coldest unheated level this week the room needs about {minutes} minutes to reach "
+        f"{target:g} C. Start the schedule that long before the room is needed, not earlier.",
         rough=rough,
         target=target,
         minutes=minutes,

@@ -32,6 +32,8 @@ def _no_background_learning(monkeypatch):
 
     monkeypatch.setattr(appmod, "_start_background", False)
     monkeypatch.setattr(appmod, "_models", {})
+    monkeypatch.setattr(appmod, "_models_fitted_at", {})
+    monkeypatch.setattr(appmod, "_weather_status", None)
 
 
 def _is_local_address(address):

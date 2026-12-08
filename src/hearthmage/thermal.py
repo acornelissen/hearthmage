@@ -122,7 +122,9 @@ class RoomModel:
         for key, (low, high) in bounds.items():
             value = data.get(key)
             if value is not None:
-                if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+                # The range check comes first: it refuses NaN, infinity and an
+                # int too big for a float, which math.isfinite would raise on.
+                if type(value) not in (int, float) or not low <= value <= high:
                     return None
                 value = float(value)
             values[key] = value
@@ -500,6 +502,43 @@ def covered_seconds(row: dict) -> float:
     if covered is None:
         return float(_HOUR)
     return min(float(_HOUR), max(0.0, float(covered)))
+
+
+GAP_MIN_COVERED = 3000.0  # s: an hour the log covers less than this has a gap
+
+
+def gap_hours(rows: list[dict], since: float, now: float) -> int:
+    """How many finished hours from ``since`` to ``now`` have missing readings
+    (hourly rows, oldest first; rows before ``since`` are welcome): hours
+    with no row at all, and rows the log covers for less than
+    ``GAP_MIN_COVERED`` seconds. Heating in those hours is under-counted.
+    Counting starts at ``since`` when the log is older than that, else at its
+    first row. Hours with the target off do not count (nothing was heating);
+    an hour with no row goes by the target of the row before it."""
+    if not rows:
+        return 0
+    by_hour = {int(r["hour"] // _HOUR): r for r in rows}
+    first = -(-int(since) // _HOUR)  # the first whole hour from ``since``
+    earlier = [h for h in by_hour if h < first]
+    last = max(earlier) if earlier else None  # the newest row so far
+    if last is None:
+        inside = [h for h in by_hour if h >= first]
+        if not inside:
+            return 0
+        first = min(inside)
+    count = 0
+    for hour in range(first, int(now // _HOUR)):
+        row = by_hour.get(hour)
+        target = (row if row is not None else by_hour[last]).get("setpoint_avg")
+        heating = target is None or target >= MIN_TEMP
+        if row is None:
+            count += heating
+            continue
+        last = hour
+        covered = row.get("covered_seconds")
+        if heating and covered is not None and covered < GAP_MIN_COVERED:
+            count += 1
+    return count
 
 
 def estimate_hour_seconds(model: RoomModel, row: dict, baseline: float | None) -> float:

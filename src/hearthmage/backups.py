@@ -132,11 +132,13 @@ def _read_json(path: str) -> Any:
 
 def _redact_config(config: Any) -> Any:
     """Strip secrets from a config object bound for an export bundle: the
-    session ``secret_key`` and the MQTT broker password never leave the box."""
+    session ``secret_key`` and the MQTT broker password never leave the box.
+    Nor does the outdoor ``location``: it says roughly where the house is."""
     if not isinstance(config, dict):
         return config
     config = dict(config)
     config.pop("secret_key", None)
+    config.pop("location", None)
     mqtt = config.get("mqtt")
     if isinstance(mqtt, dict):
         mqtt = dict(mqtt)
@@ -148,8 +150,9 @@ def _redact_config(config: Any) -> Any:
 def build_bundle(config_path: str, schedules_path: str) -> dict:
     """A single portable snapshot of config + schedules for download.
 
-    Secrets (session key, MQTT broker password) are redacted; ``restore_bundle``
-    carries the locally stored values forward, so a round trip loses nothing."""
+    Secrets (session key, MQTT broker password) and the outdoor location are
+    redacted; ``restore_bundle`` carries the locally stored values forward, so
+    a round trip loses nothing."""
     return {
         "hearthmage_backup": BUNDLE_VERSION,
         "config": _redact_config(_read_json(config_path)),
@@ -260,8 +263,9 @@ def _check_addresses(config: dict) -> None:
 
 
 def _restore_secrets(incoming: dict, existing: Any) -> dict:
-    """Exports are redacted, so an imported config missing ``secret_key`` or
-    ``mqtt.password`` keeps whatever the local file already stores. An import
+    """Exports are redacted, so an imported config missing ``secret_key``,
+    ``location`` or ``mqtt.password`` keeps whatever the local file already
+    stores (a ``location`` of null in the import clears it). An import
     that explicitly carries those values wins; one with no ``mqtt`` object at
     all disables MQTT and does not resurrect the old password. The stored
     password is carried only to the same broker (host, port and username):
@@ -274,6 +278,8 @@ def _restore_secrets(incoming: dict, existing: Any) -> dict:
     incoming = dict(incoming)
     if "secret_key" not in incoming and existing.get("secret_key"):
         incoming["secret_key"] = existing["secret_key"]
+    if "location" not in incoming and existing.get("location") is not None:
+        incoming["location"] = existing["location"]
     mqtt_in, mqtt_old = incoming.get("mqtt"), existing.get("mqtt")
     if (
         isinstance(mqtt_in, dict)

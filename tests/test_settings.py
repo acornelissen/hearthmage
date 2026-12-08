@@ -882,8 +882,8 @@ def test_a_failed_location_write_leaves_the_location_unchanged(tmp_path, monkeyp
 @pytest.mark.parametrize(
     "lat, lon, field",
     [("52.1", "", "longitude"), ("", "5.1", "latitude"), ("91", "5.1", "latitude"),
-     ("52.1", "181", "longitude"), ("nan", "5.1", "latitude"), ("52,1", "5.1", "latitude"),
-     ("1e1", "5.1", "latitude"), ("52.1", "inf", "longitude"), ("١٥", "5.1", "latitude")],
+     ("52.1", "181", "longitude"), ("nan", "5.1", "latitude"),
+     ("52,1,0", "5.1", "latitude"), ("1e1", "5.1", "latitude"), ("52.1", "inf", "longitude"), ("١٥", "5.1", "latitude")],
 )
 def test_set_location_rejects_bad_or_half_input_and_saves_nothing(tmp_path, lat, lon, field):
     from hearthmage.settings import InvalidSetting
