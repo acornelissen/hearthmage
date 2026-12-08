@@ -121,6 +121,12 @@
         fit so far, so treat these figures as a guide. They firm up as more is logged.</p>
       {% endif %}
       {% endif %}
+      {% if sv.has_occupancy %}
+      <p class="hint">Uses the <a href="/zones/{{ z.id }}/occupancy">times {{ z.name }} is in use</a>.</p>
+      {% else %}
+      <p class="hint"><a href="/zones/{{ z.id }}/occupancy">Say when {{ z.name }} is in use</a>
+        for advice that fits your week.</p>
+      {% endif %}
       {% if not z.has_data %}
       <p class="panel-note muted">This radiator hasn&rsquo;t reported energy use.</p>
       {% else %}

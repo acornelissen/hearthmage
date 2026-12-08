@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#faf4ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#14110e" media="(prefers-color-scheme: dark)">
+  <title>{{ zone_name }} in use · HearthMage</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="gear" href="/" aria-label="Back to rooms">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+      </a>
+      <div class="brand">
+        <span class="brand-text">
+          <span class="brand-name">{{ zone_name }}</span>
+          <span class="brand-sub">When it is in use</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <p class="sched-note">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v5M12 8h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Say when this room is normally in use. HearthMage compares that with how the room
+        is heated and lists what it finds under Ways to save on the
+        <a href="/energy">Energy</a> page. It is advice only: nothing here changes the
+        <a href="/zones/{{ zone_id }}/schedule">schedule</a> or the target. The times are kept
+        only by HearthMage and are left out of backup exports.</span>
+    </p>
+
+    <section class="sched-week" aria-label="Times in use">
+      {% for row in days %}
+      <div class="sched-day{% if not row.spans %} is-empty{% endif %}">
+        <div class="sched-day-head">
+          <h2 class="sched-day-name">{{ row.label }}</h2>
+          <div class="sched-day-actions">
+            <a class="link-btn" href="/zones/{{ zone_id }}/occupancy?edit={{ row.day }}#editor"
+               aria-label="{{ 'Edit' if row.spans else 'Add to' }} {{ row.label }}">{{ 'Edit' if row.spans else 'Add' }}</a>
+            {% if row.spans %}
+            <form method="post" action="/zones/{{ zone_id }}/occupancy/clear" class="sched-clear">
+              <input type="hidden" name="day" value="{{ row.day }}">
+              <button type="submit" class="link-btn" aria-label="Clear {{ row.label }}">Clear</button>
+            </form>
+            {% endif %}
+          </div>
+        </div>
+        {% if row.spans %}
+        <ul class="sched-blocks">
+          {% for s in row.spans %}
+          <li><span class="sched-time">{{ s.start }}&ndash;{{ s.end }}</span></li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="sched-none">{{ 'Not in use' if has_times else 'Not set' }}</p>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </section>
+
+    <form class="sched-editor" id="editor" method="post" action="/zones/{{ zone_id }}/occupancy" novalidate>
+      <h2 class="editor-title">{{ editor.title }}</h2>
+      <p class="editor-sub">Saving replaces the times on every day you tick.
+        {% if editor.editing %}<a href="/zones/{{ zone_id }}/occupancy">Start a new pattern instead</a>{% endif %}</p>
+      {% if editor.editing %}<input type="hidden" name="editing" value="1">{% endif %}
+
+      {% if editor.errors %}
+      <div class="error" id="editor-errors" role="alert" tabindex="-1">
+        <ul class="error-list">
+          {% for message in editor.errors %}<li>{{ message }}</li>{% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+
+      <div class="blocks-editor" id="blocks">
+        {% for n in range(max_spans) %}
+        {% set r = editor.rows[n] if n < editor.rows|length else none %}
+        {% set err = r.error if r else none %}
+        <div class="block-row span-row{% if not r %} is-hidden{% endif %}{% if err %} has-error{% endif %}" data-block-row>
+          <label class="block-field">
+            <span>In use from</span>
+            <input type="time" name="span_start" value="{{ r.start if r else '' }}"
+                   {% if err %}aria-invalid="true" aria-describedby="row-error-{{ n }}"{% endif %}>
+          </label>
+          <label class="block-field">
+            <span>To</span>
+            <input type="time" name="span_end" value="{{ r.end if r else '' }}"
+                   {% if err %}aria-invalid="true" aria-describedby="row-error-{{ n }}"{% endif %}>
+          </label>
+          <button type="button" class="block-remove" data-remove-block
+                  aria-label="Remove time {{ n + 1 }}" title="Remove">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+          </button>
+          {% if err %}<p class="field-error" id="row-error-{{ n }}">{{ err }}</p>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      <button type="button" class="add-block" id="add-block"
+              {% if editor.rows|length >= max_spans %}hidden{% endif %}>+ Add time</button>
+      <p class="editor-hint">For use until midnight, end at 00:00.</p>
+
+      <fieldset class="days-picker">
+        <legend>Apply to</legend>
+        <div class="day-chips">
+          {% for i, label in weekdays %}
+          <label class="day-chip">
+            <input type="checkbox" name="days" value="{{ i }}"{% if i in editor.days %} checked{% endif %}
+                   aria-label="{{ label }}">
+            <span aria-hidden="true">{{ label[:3] }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+
+      <button type="submit" class="apply apply-wide">Save</button>
+    </form>
+  </main>
+
+  <script src="/static/schedule.js" defer></script>
+</body>
+</html>

@@ -628,7 +628,8 @@ def test_startup_makes_the_apps_own_data_files_private(monkeypatch):
         pass
     s = appmod.settings
     assert seen == [[s.config_file, s.schedules_path, s.sync_path, s.holiday_path,
-                     s.sessions_path, s.cache_path, s.energy_path, s.models_path]]
+                     s.sessions_path, s.cache_path, s.energy_path, s.models_path,
+                     s.occupancy_path]]
 
 
 def test_startup_removes_leftover_temp_files_next_to_the_config(monkeypatch):
@@ -5020,3 +5021,146 @@ def test_models_are_forgotten_before_a_fetch_replaces_another_places_hours(tmp_p
     with pytest.raises(OSError):
         appmod._fetch_weather(1_800_000_000.0)
     assert appmod._models == {}
+
+
+# --- times in use (occupancy) ---
+
+def _in_use_form(spans, days, **extra):
+    return {"span_start": [s for s, _ in spans], "span_end": [e for _, e in spans],
+            "days": [str(d) for d in days], **extra}
+
+
+def test_occupancy_page_starts_empty_and_links_back(client: TestClient):
+    resp = client.get("/zones/1/occupancy")
+    assert resp.status_code == 200
+    assert "When it is in use" in resp.text and resp.text.count("Not set") == 7
+    assert 'href="/zones/1/schedule"' in resp.text and 'href="/energy"' in resp.text
+    assert 'href="/zones/1/occupancy"' in client.get("/zones/1/schedule").text
+
+
+def test_save_occupancy_for_several_days_then_edit_and_clear(client: TestClient):
+    import hearthmage.app as appmod
+
+    resp = client.post("/zones/1/occupancy", data=_in_use_form([("18:00", "00:00"), ("07:00", "08:30")], [0, 4]),
+                       follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/zones/1/occupancy"
+    assert appmod.occupancies.get_zone("1") == {0: [(420, 510), (1080, 1440)], 4: [(420, 510), (1080, 1440)]}
+    page = client.get("/zones/1/occupancy").text
+    assert "07:00&ndash;08:30" in page and "18:00&ndash;24:00" in page
+    assert page.count("Not in use") == 5
+    edit = client.get("/zones/1/occupancy?edit=4").text
+    assert "Edit Friday" in edit and 'name="span_end" value="00:00"' in edit
+    resp = client.post("/zones/1/occupancy/clear", data={"day": "0"}, follow_redirects=False)
+    assert resp.status_code == 303
+    assert list(appmod.occupancies.get_zone("1")) == [4]
+
+
+@pytest.mark.parametrize("spans, days, message", [
+    ([("09:00", "08:00")], [0], "Ends before it starts"),
+    ([("09:00", "")], [0], "Fill in the start and the end."),
+    ([("9am", "10:00")], [0], "Enter times as HH:MM."),
+    ([("09:00", "11:00"), ("10:00", "12:00")], [0], "Overlaps another time."),
+    ([("09:00", "10:00")], [], "Choose at least one day."),
+    ([("09:00", "10:00")], [9], "Unknown day selected."),
+    ([], [0], "Add at least one time."),
+    ([(f"{h:02d}:00", f"{h:02d}:30") for h in range(7)], [0], "A day can hold at most 6 times."),
+])
+def test_bad_occupancy_form_is_refused_with_its_reason(client: TestClient, spans, days, message):
+    import hearthmage.app as appmod
+
+    resp = client.post("/zones/1/occupancy", data=_in_use_form(spans, days))
+    assert resp.status_code == 400 and message in resp.text
+    assert appmod.occupancies.get_zone("1") == {}
+
+
+@pytest.mark.parametrize("zone", ["abc", "1234", "0", "999"])
+def test_occupancy_for_something_that_is_not_a_zone_is_not_found(client: TestClient, zone):
+    resp = client.post(f"/zones/{zone}/occupancy", data=_in_use_form([("09:00", "10:00")], [0]))
+    assert resp.status_code == 404
+    assert client.post(f"/zones/{zone}/occupancy/clear", data={"day": "0"}).status_code == 404
+
+
+def test_occupancy_values_are_escaped_when_shown_again(client: TestClient):
+    resp = client.post("/zones/1/occupancy", data=_in_use_form([('"><b>x', "10:00")], [0]))
+    assert resp.status_code == 400 and "<b>x" not in resp.text
+
+
+def test_cross_site_occupancy_post_is_refused(client: TestClient):
+    resp = client.post("/zones/1/occupancy", data=_in_use_form([("09:00", "10:00")], [0]),
+                       headers={"Origin": "http://evil.example"})
+    assert resp.status_code == 403
+
+
+def _hourly(appmod, zone, hour_ts, heat, temp=20.0, target=20.0):
+    with appmod.history._lock, appmod.history._connect() as conn:
+        conn.execute(
+            "INSERT INTO temp_hourly (zone, hour, n, current_avg, current_min, current_max, setpoint_avg, "
+            "heat_seconds, covered_seconds) VALUES (?, ?, 6, ?, ?, ?, ?, ?, 3600)",
+            (zone, hour_ts, temp, temp, temp, target, heat),
+        )
+
+
+def test_energy_page_flags_heating_outside_the_times_in_use(client: TestClient, tmp_path, monkeypatch):
+    import time as _time
+    from datetime import datetime
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    page = client.get("/energy").text
+    assert 'href="/zones/1/occupancy">Say when Living Room is in use</a>' in page
+    # In use only 18:00 to 22:00, every day; heated for an hour at 03:00 on four nights.
+    appmod.occupancies.set_pattern("1", [(1080, 1320)], list(range(7)))
+    today = datetime.fromtimestamp(_time.time()).replace(hour=3, minute=0, second=0, microsecond=0)
+    for back in range(1, 5):
+        _hourly(appmod, "1", int(today.timestamp()) - back * 86400, 3600.0, temp=17.0, target=18.0)
+    page = " ".join(client.get("/energy").text.split())
+    assert "<strong>Heated while empty.</strong> About 4 hours of heating in the last 7 days" in page
+    assert "Uses the <a href=\"/zones/1/occupancy\">times Living Room is in use</a>" in page
+
+
+def test_energy_page_compares_a_running_schedule_with_the_times_in_use(client: TestClient, tmp_path, monkeypatch):
+    from hearthmage.schedule import Block
+    from hearthmage.schedule_store import ScheduleStore
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "schedules", ScheduleStore(str(tmp_path / "sched.json")))
+    appmod.occupancies.set_pattern("1", [(1080, 1320)], [0, 1, 2, 3, 4])
+    appmod.schedules.set_pattern("1", [Block(20, 840, 1320)], [0, 1, 2, 3, 4])
+    assert "The schedule heats an empty room" not in client.get("/energy").text  # program not running
+    appmod.schedules.set_active("1", True)
+    page = " ".join(client.get("/energy").text.split())
+    assert "<strong>The schedule heats an empty room.</strong>" in page
+    assert "Mon to Fri 14:00 to 17:00" in page
+
+
+def test_a_failure_in_the_occupancy_advice_leaves_the_other_advice(client: TestClient, tmp_path, monkeypatch):
+    import time as _time
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.occupancies.set_pattern("1", [(1080, 1320)], [0])
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("bug in the new code")
+
+    class P:
+        severity, title, detail = "warn", "Never reaches its target", "Still here."
+
+    monkeypatch.setattr(appmod, "_occupancy_findings", boom)
+    monkeypatch.setattr(appmod, "find_patterns", lambda *a: [P()])
+    page = client.get("/energy").text
+    assert "Never reaches its target" in page and "Still here." in page
+
+
+def test_a_struggling_room_is_not_given_the_capped_warm_up_as_a_figure(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    seen = {}
+
+    def fake(week, rows, lead, watts, price, **kw):
+        seen.update(lead=lead, **kw)
+        return []
+
+    class Struggles:
+        kind, minutes = "preheat_struggles", None
+
+    monkeypatch.setattr(appmod.occupancy_advice, "history_findings", fake)
+    appmod._occupancy_findings("1", {0: [(0, 60)]}, [], None, [Struggles()], None, 0.0, None, 1_800_000_000.0)
+    assert seen["lead"] == 240 and seen["lead_known"] is False

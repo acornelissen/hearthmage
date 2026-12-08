@@ -739,6 +739,7 @@ a.link-btn:hover { text-decoration: underline; }
 /* ---- schedule: remove time frame + source-of-truth note -------------- */
 
 .block-row { grid-template-columns: 3.4rem minmax(0, 1fr) minmax(0, 1fr) 1.9rem; gap: .35rem; }
+.block-row.span-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 1.9rem; }
 .block-field { min-width: 0; }
 .block-field input { min-width: 0; padding: 0 .4rem; }
 .block-temp input { padding: 0 .2rem; }

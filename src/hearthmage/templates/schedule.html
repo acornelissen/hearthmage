@@ -109,6 +109,9 @@
     </p>
     {% endif %}
 
+    <p class="panel-note"><a href="/zones/{{ zone_id }}/occupancy">When is {{ zone_name }} in use?</a>
+      Enter it and the Energy page compares it with this schedule.</p>
+
     <section class="sched-week" aria-label="Current schedule">
       {% for row in days %}
       <div class="sched-day{% if not row.blocks %} is-empty{% endif %}">

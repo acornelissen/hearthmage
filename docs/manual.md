@@ -233,6 +233,27 @@ its figures as a guide. If some hours in the last seven days had missing
 readings (a radiator out of radio range, or the app or hub off), the room says
 how many: its seven-day figure may then be low.
 
+**When a room is in use.** Each room on the Energy page links to a page where
+you say when the room is normally in use: up to six times a day, entered like
+a schedule and applied to the days you tick. For use past midnight, end the
+day at 00:00 and start the next day at 00:00. With that entered, Ways to save
+gets specific to your week:
+
+- **Heated while empty**: how many hours of last week's heating came outside
+  those times (and what that cost, if the radiator power is set). The warm-up
+  before each use is allowed for and not counted.
+- **Cold when its use begins**: the room was more than 1 C under its target
+  when you started using it, on three or more days.
+- **The schedule heats an empty room**: for a room running its weekly program,
+  the time frames that fall outside use and its warm-up, by day and time. A
+  time frame set more than a degree below the room's usual in-use temperature
+  counts as a setback, not as heating.
+- **In use with no heating scheduled**: times in use that no time frame covers.
+
+This is advice only. It never changes a schedule or a target. The times are
+kept only by HearthMage, in a private file, and are left out of backup
+exports, because they say when the house is empty.
+
 Energy figures come from the radiators themselves and update in the background as
 each radiator wakes up, so a room may briefly show "No energy reading yet" or a
 figure that lags. It catches up on its own.

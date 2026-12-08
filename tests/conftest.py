@@ -24,6 +24,17 @@ def _fresh_history(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_occupancy(monkeypatch, tmp_path_factory):
+    """Give every test an empty occupancy store, so none reads or writes the
+    developer's own (~/.config/hearthmage)."""
+    import hearthmage.app as appmod
+    from hearthmage.occupancy_store import OccupancyStore
+
+    path = tmp_path_factory.mktemp("occupancy") / "occupancy.json"
+    monkeypatch.setattr(appmod, "occupancies", OccupancyStore(str(path)))
+
+
+@pytest.fixture(autouse=True)
 def _no_background_learning(monkeypatch):
     """The outdoor temperature fetch and the room model fits run in background
     threads; no test starts one unless it sets ``_start_background`` itself.

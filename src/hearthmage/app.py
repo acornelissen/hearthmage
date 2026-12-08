@@ -49,6 +49,8 @@ from hearthmage.fake_client import FakeHearthClient
 from hearthmage.history import HistoryStore
 from hearthmage.lan import LAN_SUFFIXES, AddressRejected, host_name, is_ip_literal
 from hearthmage.holiday_store import HolidayStore
+from hearthmage import occupancy as occupancy_advice
+from hearthmage.occupancy_store import OccupancyStore
 from hearthmage.patterns import WINDOW_DAYS as _PATTERN_DAYS
 from hearthmage.patterns import find_patterns
 from hearthmage.schedule import (
@@ -100,6 +102,7 @@ async def _lifespan(_app: FastAPI):
     tighten_data_files([
         settings.config_file, settings.schedules_path, settings.sync_path, settings.holiday_path,
         settings.sessions_path, settings.cache_path, settings.energy_path, settings.models_path,
+        settings.occupancy_path,
     ])
     # A stop mid-write leaves a temp file behind (one from config.json holds
     # the secrets); every store lives next to the config file.
@@ -125,6 +128,7 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 
 settings = Settings(config_path())
 schedules = ScheduleStore(settings.schedules_path)
+occupancies = OccupancyStore(settings.occupancy_path)
 energy = EnergyStore(settings.energy_path)
 history = HistoryStore(settings.history_path)
 holidays = HolidayStore(settings.holiday_path)
@@ -2334,18 +2338,53 @@ def _zone_savings_view(
     """"Ways to save" for one zone: patterns in its last two weeks
     (patterns.py), warnings first, and advice from its learned model
     (advice.py). Empty lists when nothing applies."""
+    in_use: list = []
+    week = {}
     try:
         rows = history.hourly_series(room.id, now - _PATTERN_DAYS * 86400)
         flags = find_patterns(rows, now, datetime.fromtimestamp)
         advice = [] if model is None else room_advice(model, rows, watts, price or None, outdoor, now=now)
     except Exception:  # noqa: BLE001 - advice must not take the energy page down
         _fit_log.exception("savings advice failed for zone %s", room.id)
-        flags, advice = [], []
+        rows, flags, advice = [], [], []
+    try:  # on its own: a fault here must not cost the room its other advice
+        week = occupancies.get_zone(room.id)
+        if week:
+            in_use = _occupancy_findings(room.id, week, rows, model, advice, watts, price, outdoor, now)
+    except Exception:  # noqa: BLE001
+        _fit_log.exception("occupancy advice failed for zone %s", room.id)
+        in_use = []
     return {
-        "warnings": [p for p in flags if p.severity == "warn"],
+        # What the owner's own times in use show comes first: it is the most specific.
+        "warnings": [f for f in in_use if f.severity == "warn"] + [p for p in flags if p.severity == "warn"],
         "advice": advice,
-        "notes": [p for p in flags if p.severity != "warn"],
+        "notes": [f for f in in_use if f.severity != "warn"] + [p for p in flags if p.severity != "warn"],
+        "has_occupancy": bool(week),
     }
+
+
+def _occupancy_findings(zone, week, rows, model, advice, watts, price, outdoor, now) -> list:
+    """What the room's times in use (occupancy.py) show against its last
+    week of heating and, when its program is running, its stored schedule.
+    The warm-up allowed before each use is the model's pre-heat time."""
+    lead, lead_known = occupancy_advice.DEFAULT_LEAD, False
+    for item in advice:
+        if item.kind == "preheat" and item.minutes:
+            lead, lead_known = occupancy_advice.clamp_lead(item.minutes), True
+        elif item.kind == "preheat_struggles":
+            # The longest allowance, but a cap is not a time to quote.
+            lead, lead_known = occupancy_advice.MAX_LEAD, False
+    if model is not None and model.confidence in ("good", "rough"):
+        # The model's hours include holding the target, like the bars above.
+        estimate = heating_hours(model, rows, outdoor)
+        rows = [{**row, "heat_seconds": e["seconds"]} for row, e in zip(rows, estimate)]
+    found = occupancy_advice.history_findings(
+        week, rows, lead, watts, price or None, now=now, local_time=datetime.fromtimestamp, lead_known=lead_known,
+    )
+    if schedules.get_active(zone) is True:
+        stored = {day: [(b.target, b.start, b.end) for b in blocks] for day, blocks in schedules.get_zone(zone).items()}
+        found += occupancy_advice.schedule_findings(week, stored, lead)
+    return found
 
 
 @app.get("/energy", response_class=HTMLResponse)
@@ -2996,6 +3035,136 @@ def clear_schedule_day(
     schedules.clear_day(zone_id, day)
     _request_sync(client, zone_id)
     return RedirectResponse(f"/zones/{zone_id}/schedule", status_code=303)
+
+
+def _parse_occupancy_form(form) -> tuple[list[dict], list[int], list[tuple[int, int]], list[str]]:
+    """Read the times-in-use editor. Returns (rows to re-render, days, spans,
+    general errors); a row with a problem carries its own ``error``. Fully
+    blank rows are ignored; nothing else is dropped silently."""
+    errors: list[str] = []
+    rows: list[dict] = []
+    for start, end in zip(form.getlist("span_start"), form.getlist("span_end")):
+        row = {"start": str(start).strip()[:8], "end": str(end).strip()[:8], "error": None}
+        if not (row["start"] or row["end"]):
+            continue
+        rows.append(row)
+        if len(rows) > occupancy_advice.MAX_SPANS:
+            break  # one too many is enough to say so
+        if not (row["start"] and row["end"]):
+            row["error"] = "Fill in the start and the end."
+            continue
+        smin = _hhmm_to_minutes(row["start"])
+        emin = _hhmm_to_minutes(row["end"], is_end=True)
+        if smin is None or emin is None:
+            row["error"] = "Enter times as HH:MM."
+        elif emin <= smin:
+            row["error"] = ("Ends before it starts. For use past midnight, end this day at 00:00 "
+                            "and add a time from 00:00 on the next day.")
+        else:
+            row["span"] = (smin, emin)
+    valid = sorted((r for r in rows if "span" in r), key=lambda r: r["span"][0])
+    for prev, nxt in zip(valid, valid[1:]):
+        if nxt["span"][0] < prev["span"][1]:
+            nxt["error"] = prev["error"] = "Overlaps another time."
+    if len(rows) > occupancy_advice.MAX_SPANS:
+        errors.append(f"A day can hold at most {occupancy_advice.MAX_SPANS} times.")
+    raw_days = [str(d) for d in form.getlist("days")][:8]
+    days = [int(d) for d in raw_days if d.isascii() and d.isdigit() and len(d) == 1 and int(d) <= 6]
+    if len(days) != len(raw_days):
+        errors.append("Unknown day selected.")
+    if not raw_days:
+        errors.append("Choose at least one day.")
+    if not rows:
+        errors.append("Add at least one time. To remove a day's times, use Clear on that day.")
+    spans = [r["span"] for r in rows if "span" in r and not r["error"]]
+    if any(r["error"] for r in rows):
+        errors.insert(0, "Some times need fixing.")
+    return rows, sorted(set(days)), spans, errors
+
+
+_NEW_OCCUPANCY_ROWS = [{"start": "07:00", "end": "09:00", "error": None}]
+
+
+def _render_occupancy(
+    request: Request, zone_id: str, client: HearthClient, editor: dict, status_code: int = 200,
+) -> HTMLResponse:
+    room = _find_room(client, zone_id)
+    week = occupancies.get_zone(zone_id)
+    days = [
+        {
+            "day": day,
+            "label": label,
+            "spans": [{"start": _minutes_to_hhmm(s), "end": _minutes_to_hhmm(e)} for s, e in week.get(day, [])],
+        }
+        for day, label in enumerate(WEEKDAY_NAMES)
+    ]
+    return templates.TemplateResponse(
+        request,
+        "occupancy.html",
+        {
+            "zone_id": zone_id,
+            "zone_name": room.name if room else f"Zone {zone_id}",
+            "days": days,
+            "has_times": bool(week),
+            "weekdays": list(enumerate(WEEKDAY_NAMES)),
+            "editor": editor,
+            "max_spans": occupancy_advice.MAX_SPANS,
+        },
+        status_code=status_code,
+    )
+
+
+@app.get("/zones/{zone_id}/occupancy", response_class=HTMLResponse)
+def occupancy_page(
+    request: Request, zone_id: str, edit: str = "", client: HearthClient = Depends(get_client)
+) -> HTMLResponse:
+    _check_zone(zone_id)
+    editor = {"title": "New pattern", "editing": False, "rows": _NEW_OCCUPANCY_ROWS, "days": [], "errors": []}
+    if edit.isascii() and edit.isdigit() and len(edit) == 1 and int(edit) <= 6:
+        day = int(edit)
+        rows = [
+            {"start": _minutes_to_hhmm(s), "end": _minutes_to_hhmm(e % DAY_MINUTES), "error": None}  # 24:00 -> 00:00 input
+            for s, e in occupancies.get_zone(zone_id).get(day, [])
+        ]
+        editor = {"title": f"Edit {WEEKDAY_NAMES[day]}", "editing": True,
+                  "rows": rows or _NEW_OCCUPANCY_ROWS, "days": [day], "errors": []}
+    return _render_occupancy(request, zone_id, client, editor)
+
+
+@app.post("/zones/{zone_id}/occupancy")
+async def save_occupancy(
+    request: Request, zone_id: str, client: HearthClient = Depends(get_client)
+) -> Response:
+    _check_zone(zone_id)
+    form = await request.form()
+    rows, days, spans, errors = _parse_occupancy_form(form)
+    if errors:
+        editing = form.get("editing") == "1"
+        editor = {
+            "title": (f"Edit {WEEKDAY_NAMES[days[0]]}" if len(days) == 1 else "Edit pattern") if editing else "New pattern",
+            "editing": editing,
+            "rows": rows[: occupancy_advice.MAX_SPANS] or _NEW_OCCUPANCY_ROWS,
+            "days": days,
+            "errors": errors,
+        }
+        return _render_occupancy(request, zone_id, client, editor, status_code=400)
+    try:
+        occupancies.set_pattern(zone_id, spans, days)
+    except ValueError:  # a zone number no hub has
+        raise HTTPException(status_code=404) from None
+    return RedirectResponse(f"/zones/{zone_id}/occupancy", status_code=303)
+
+
+@app.post("/zones/{zone_id}/occupancy/clear")
+def clear_occupancy_day(zone_id: str, day: int = Form(...)) -> Response:
+    _check_zone(zone_id)
+    if not 0 <= day <= 6:
+        return PlainTextResponse("Unknown day", status_code=400)
+    try:
+        occupancies.clear_day(zone_id, day)
+    except ValueError:
+        raise HTTPException(status_code=404) from None
+    return RedirectResponse(f"/zones/{zone_id}/occupancy", status_code=303)
 
 
 @app.post("/zones/{zone_id}/program")

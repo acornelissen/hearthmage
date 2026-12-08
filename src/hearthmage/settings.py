@@ -396,6 +396,12 @@ class Settings:
         return os.path.join(directory, "history.db")
 
     @property
+    def occupancy_path(self) -> str:
+        """Where each room's times in use are kept (next to the config)."""
+        directory = os.path.dirname(self._path) or "."
+        return os.path.join(directory, "occupancy.json")
+
+    @property
     def models_path(self) -> str:
         """Where the learned room models are cached (next to the config)."""
         directory = os.path.dirname(self._path) or "."
