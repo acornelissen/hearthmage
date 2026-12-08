@@ -4282,7 +4282,7 @@ def test_moving_the_location_drops_the_old_places_outdoor_temperatures(client: T
     assert appmod.history.outdoor_series() == {}
     assert appmod._models == {}  # refitted without the old place's temperatures
     calls = []
-    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: calls.append(a) or {})
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: calls.append(a) or {18000: 9.0})
     appmod._fetch_weather(now=20000.0)
     assert calls == [(40.4, -3.7, 30)]  # a month's backfill for the new place
 
@@ -4950,3 +4950,73 @@ def test_wire_capture_stays_off_without_the_switch(tmp_path, monkeypatch):
 class _NoThread:
     def start(self):
         pass
+
+
+def test_settings_page_reports_an_outdoor_check_that_brought_nothing(client: TestClient, tmp_path, monkeypatch):
+    # An answer with no temperatures in it is not a successful check.
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+    monkeypatch.setattr(appmod, "_weather_warned_at", None)
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: {})
+    appmod._weather_cycle(1_800_000_000.0)
+    page = " ".join(client.get("/settings").text.split())
+    assert "failed: The weather service sent no temperatures. HearthMage tries again" in page
+    assert "Last checked" not in page
+
+
+def test_no_fetch_status_when_the_location_moved_during_the_fetch(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.settings.set_location("52.1", "5.1")
+
+    def moving(lat, lon, past_days):
+        appmod.settings.set_location("40.0", "3.0")
+        return {7200: 4.0}
+
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", moving)
+    appmod._weather_cycle(1_800_000_000.0)
+    assert appmod._weather_status is None
+    assert appmod.history.outdoor_series() == {}
+
+
+def _stopped_while(monkeypatch, appmod, name):
+    """Make the history call ``name`` die, as a crash at that point would."""
+    def boom(*args, **kwargs):
+        raise OSError("stopped here")
+
+    monkeypatch.setattr(appmod.history, name, boom)
+
+
+def test_models_are_forgotten_before_another_places_hours_at_startup(tmp_path, monkeypatch):
+    # A stop between the two steps must not leave models fitted on the old
+    # place's temperatures with nothing left to say they are stale.
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.history.record_outdoor({7200: 4.0}, place=(52.1, 5.1))
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), _rough_model())})
+    appmod.settings.set_location("40.0", "3.0")
+    _stopped_while(monkeypatch, appmod, "clear_outdoor")
+    with pytest.raises(OSError):
+        appmod._forget_another_places_data()
+    assert appmod._models == {}
+
+
+def test_models_are_forgotten_before_the_old_places_hours_on_a_move(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.history.record_outdoor({7200: 4.0}, place=(52.1, 5.1))
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), _rough_model())})
+    appmod.settings.set_location("40.0", "3.0")
+    _stopped_while(monkeypatch, appmod, "clear_outdoor")
+    with pytest.raises(OSError):
+        appmod._forget_outdoor_if_moved((52.1, 5.1))
+    assert appmod._models == {}
+
+
+def test_models_are_forgotten_before_a_fetch_replaces_another_places_hours(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    appmod.history.record_outdoor({7200: 4.0}, place=(52.1, 5.1))
+    monkeypatch.setattr(appmod, "_models", {"1": (appmod._monotonic(), _rough_model())})
+    appmod.settings.set_location("40.0", "3.0")
+    monkeypatch.setattr(appmod.weather, "fetch_outdoor", lambda *a: {10800: 9.0})
+    _stopped_while(monkeypatch, appmod, "record_outdoor")
+    with pytest.raises(OSError):
+        appmod._fetch_weather(1_800_000_000.0)
+    assert appmod._models == {}

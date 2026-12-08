@@ -1599,13 +1599,15 @@ def _start_weather_loop() -> None:
     threading.Thread(target=_weather_loop, name="weather", daemon=True).start()
 
 
-def _fetch_weather(now: float) -> None:
+def _fetch_weather(now: float) -> bool:
     """One fetch for the current location into the history database. The
     first one (or one after a day without) backfills a month for the room
-    models; later ones top up the last few days. No location: nothing."""
+    models; later ones top up the last few days. True when temperatures were
+    stored; False when there was nothing to do (no location, or it changed
+    while the fetch ran). An answer without temperatures is a WeatherError."""
     location = settings.location
     if location is None or settings.use_fake:
-        return
+        return False
     latest = history.latest_outdoor_hour()
     # The stored hours may be for another place: the config can change without
     # the form (a hand edit, a restored file). Then this is a first fetch.
@@ -1614,12 +1616,19 @@ def _fetch_weather(now: float) -> None:
     days = _WEATHER_BACKFILL_DAYS if stale else _WEATHER_TOPUP_DAYS
     temps = weather.fetch_outdoor(location[0], location[1], days)
     with _outdoor_lock:
-        if not temps or settings.location != location:  # moved while it ran
-            return
+        if settings.location != location:  # moved while it ran
+            return False
+        if not temps:
+            raise weather.WeatherError("The weather service sent no temperatures.")
         moved = history.outdoor_place() not in (None, location)
+        if moved:
+            # The models were fitted on the old place's temperatures. They go
+            # first: a stop after this line leaves nothing stale behind.
+            _forget_models()
         history.record_outdoor(temps, place=location)  # drops another place's hours
     if moved:
-        _forget_models()  # they were fitted on the old place's temperatures
+        _forget_models()  # and again, for a fit that began in between
+    return True
 
 
 def _forget_outdoor_if_moved(before: tuple[float, float] | None) -> None:
@@ -1636,8 +1645,9 @@ def _forget_outdoor_if_moved(before: tuple[float, float] | None) -> None:
         stored_for = history.outdoor_place()
         if after == (before if stored_for is None else stored_for):
             return
+        _forget_models()  # first: a stop before the next line is then caught at startup
         history.clear_outdoor()
-    _forget_models()
+    _forget_models()  # and again, for a fit that began in between
 
 
 def _forget_another_places_data() -> None:
@@ -1649,6 +1659,7 @@ def _forget_another_places_data() -> None:
         location = settings.location
         if location is None or history.outdoor_place() in (None, location):
             return
+        _forget_models()  # first: a stop before the next line is caught at the next start
         history.clear_outdoor()
     _forget_models()
 
@@ -1659,8 +1670,7 @@ def _weather_cycle(now: float) -> None:
     global _weather_warned_at, _weather_status
     location = settings.location
     try:
-        _fetch_weather(now)
-        if location is not None and not settings.use_fake:
+        if _fetch_weather(now):
             _weather_status = (now, None, location)
         return
     except weather.WeatherError as exc:
