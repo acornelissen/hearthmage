@@ -396,3 +396,17 @@ def test_recording_for_another_place_drops_the_old_places_hours(tmp_path):
     store.record_outdoor({10800: 21.0}, place=(40.4, -3.7))  # two places never mix
     assert store.outdoor_series() == {10800: 21.0}
     assert store.outdoor_place() == (40.4, -3.7)
+
+
+def test_wire_capture_is_stored_in_order_and_pruned_with_the_readings(tmp_path):
+    store = HistoryStore(str(tmp_path / "h.db"))
+    store.record_wire([(100.0, "R#1#1#0#0*?T/", "OK,14,05,005"), (101.0, "R#2#1#0#0*?T/", None)])
+    store.record_wire([(5000.0, "R#1#1#0#0*?F/", "OK,14,0,5")])
+    assert store.wire_series() == [
+        {"ts": 100.0, "cmd": "R#1#1#0#0*?T/", "reply": "OK,14,05,005"},
+        {"ts": 101.0, "cmd": "R#2#1#0#0*?T/", "reply": None},
+        {"ts": 5000.0, "cmd": "R#1#1#0#0*?F/", "reply": "OK,14,0,5"},
+    ]
+    assert [r["ts"] for r in store.wire_series(101.0, 200.0)] == [101.0]
+    assert store.prune_old(6000.0, 2000.0)
+    assert [r["ts"] for r in store.wire_series()] == [5000.0]

@@ -143,6 +143,7 @@ on their own.
 | `HEARTHMAGE_BIND` / `HEARTHMAGE_PORT` | Web server bind / port | `0.0.0.0` / `8080` |
 | `HEARTHMAGE_FAKE=1` | In-memory demo data, no hub | off |
 | `HEARTHMAGE_LOG_LEVEL` | Log verbosity (`DEBUG`/`INFO`/`WARNING`) | `INFO` |
+| `HEARTHMAGE_WIRE_CAPTURE` | Diagnostic: zone ids, comma-separated. Keeps every hub exchange in the history database for 30 days and reads those zones' status either side of each half hour | off |
 | `HEARTHMAGE_PRICE_PER_KWH` | Unit price seed for cost estimates | `0` |
 | `HEARTHMAGE_MQTT_HOST` | MQTT broker host (enables the HA bridge). A 10/8, 172.16/12 or 192.168/16 address, loopback, or a single-label, `.local`, `.lan`, `.home.arpa` or `.internal` name; anything else is ignored with a warning | off |
 | `HEARTHMAGE_MQTT_PORT` / `_USERNAME` / `_PASSWORD` | Broker port and credentials | `1883` / — / — |

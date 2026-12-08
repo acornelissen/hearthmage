@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import queue
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -114,6 +115,7 @@ async def _lifespan(_app: FastAPI):
     except Exception:  # noqa: BLE001 - a cache and a tidy-up: never worth failing to start
         _fit_log.exception("could not load the stored room models")
     _start_weather_loop()  # only with a location set (and never in fake mode)
+    _start_wire_capture()  # only with HEARTHMAGE_WIRE_CAPTURE set
     yield
 
 
@@ -195,6 +197,98 @@ def _capture_status(zone: str, kind: str, event_id: int | None = None) -> None:
         history.record_status(zone, datetime.now(timezone.utc).timestamp(), kind, raw, event_id)
 
     threading.Thread(target=capture, name="status-capture", daemon=True).start()
+
+
+# ---- wire capture (diagnostic) -------------------------------------------
+
+# With HEARTHMAGE_WIRE_CAPTURE naming zones, every exchange with the hub is
+# kept in the history database (wire_capture, pruned with the readings) and
+# those zones' status (*?F) is read just before and after each half hour.
+# Built to find what makes a radiator heat on the half hour with a low
+# target (heatapp-local-4n8); off unless the variable is set.
+_wire_log = logging.getLogger("hearthmage.wire")
+_WIRE_TEXT_MAX = 200  # characters kept of a command or reply
+_WIRE_QUEUE_MAX = 5000  # exchanges waiting to be stored; more are dropped
+_WIRE_PROBE_MINUTES = (3, 27, 33, 57)  # of each hour, wall clock
+_wire_queue: queue.Queue = queue.Queue(maxsize=_WIRE_QUEUE_MAX)
+_wire_started = False
+_wire_lock = threading.Lock()
+
+
+def _capture_exchange(cmd: str, reply: str | None) -> None:
+    """Client hook, called with the wire held: queue the exchange and return.
+    The writer thread stores it. A full queue drops it."""
+    try:
+        _wire_queue.put_nowait(
+            (time.time(), str(cmd)[:_WIRE_TEXT_MAX], None if reply is None else str(reply)[:_WIRE_TEXT_MAX])
+        )
+    except queue.Full:
+        pass
+
+
+def _store_captured(block: bool = True) -> int:
+    """Move what is queued into the history database; returns how many."""
+    batch = []
+    try:
+        batch.append(_wire_queue.get(block=block, timeout=60 if block else None))
+        while len(batch) < 500:
+            batch.append(_wire_queue.get_nowait())
+    except queue.Empty:
+        pass
+    if batch:
+        history.record_wire(batch)
+    return len(batch)
+
+
+def _wire_writer_loop() -> None:
+    while True:
+        try:
+            _store_captured()
+        except Exception:  # noqa: BLE001 - keep capturing
+            _wire_log.exception("storing captured exchanges failed")
+            time.sleep(5)
+
+
+def _next_probe(now: float) -> float:
+    """The next wall-clock time after ``now`` at one of _WIRE_PROBE_MINUTES."""
+    hour = now - now % 3600
+    marks = [hour + m * 60 for m in _WIRE_PROBE_MINUTES] + [hour + 3600 + _WIRE_PROBE_MINUTES[0] * 60]
+    return min(m for m in marks if m > now)
+
+
+def _probe_status(zones: list[str]) -> None:
+    """Read each zone's status through the current client; the capture hook
+    keeps the reply. A radiator that does not answer is skipped."""
+    client = _client
+    read = getattr(client, "read_status_raw", None)
+    if read is None:
+        return
+    for zone in zones:
+        try:
+            read(zone)
+        except Exception as exc:  # noqa: BLE001 - asleep, stopped or unknown zone
+            _wire_log.info("zone %s status probe failed: %s", zone, exc)
+
+
+def _wire_probe_loop() -> None:
+    while True:
+        time.sleep(max(1.0, _next_probe(time.time()) - time.time()))
+        _probe_status(settings.wire_capture_zones)
+
+
+def _start_wire_capture() -> None:
+    """Start the capture threads once, only when zones are named and there is
+    a real hub."""
+    global _wire_started
+    if not _start_background or settings.use_fake or not settings.wire_capture_zones:
+        return
+    with _wire_lock:
+        if _wire_started:
+            return
+        _wire_started = True
+    _wire_log.warning("wire capture is on for zones %s", ", ".join(settings.wire_capture_zones))
+    threading.Thread(target=_wire_writer_loop, name="wire-writer", daemon=True).start()
+    threading.Thread(target=_wire_probe_loop, name="wire-probe", daemon=True).start()
 
 
 class _MqttCommandHandler:
@@ -728,6 +822,7 @@ def get_client() -> HearthClient:
                 on_energy=_record_energy,
                 on_zones=_announce_zones,
                 is_held=_zone_held,
+                on_exchange=_capture_exchange if settings.wire_capture_zones else None,
             )
             client.start()  # begin background polling
             _client = client

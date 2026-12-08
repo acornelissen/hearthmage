@@ -106,6 +106,11 @@ class HistoryStore:
                 "CREATE INDEX IF NOT EXISTS ix_waste_zone_ts ON waste_events(zone, start_ts)"
             )
             conn.execute(
+                "CREATE TABLE IF NOT EXISTS wire_capture ("
+                "id INTEGER PRIMARY KEY, ts REAL NOT NULL, cmd TEXT NOT NULL, reply TEXT)"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS ix_wire_capture_ts ON wire_capture(ts)")
+            conn.execute(
                 "CREATE TABLE IF NOT EXISTS status_snapshots ("
                 "id INTEGER PRIMARY KEY, zone TEXT NOT NULL, ts REAL NOT NULL, "
                 "kind TEXT NOT NULL, raw TEXT NOT NULL, event_id INTEGER)"
@@ -308,6 +313,7 @@ class HistoryStore:
                 {"c": cutoff},
             )
             conn.execute("DELETE FROM waste_events WHERE open = 0 AND start_ts < ?", (cutoff,))
+            conn.execute("DELETE FROM wire_capture WHERE ts < ?", (cutoff,))
         return True
 
     # ---- energy ----------------------------------------------------------
@@ -383,6 +389,22 @@ class HistoryStore:
                 "INSERT INTO status_snapshots (zone, ts, kind, raw, event_id) VALUES (?, ?, ?, ?, ?)",
                 (str(zone), ts, kind, raw, event_id),
             )
+
+    def record_wire(self, exchanges: list[tuple[float, str, str | None]]) -> None:
+        """Store captured hub exchanges: (time, command sent, reply or None
+        for a timeout). A diagnostic log, pruned with the readings."""
+        with self._lock, self._connect() as conn:
+            conn.executemany("INSERT INTO wire_capture (ts, cmd, reply) VALUES (?, ?, ?)", exchanges)
+
+    def wire_series(self, since_ts: float = 0.0, until_ts: float | None = None) -> list[dict]:
+        """Captured exchanges from ``since_ts`` (to ``until_ts``), oldest first."""
+        until = float("inf") if until_ts is None else float(until_ts)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT ts, cmd, reply FROM wire_capture WHERE ts >= ? AND ts <= ? ORDER BY ts, id",
+                (float(since_ts), until),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def latest_status(self, zone: str, kind: str) -> dict | None:
         return self._one(

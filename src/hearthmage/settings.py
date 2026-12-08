@@ -340,6 +340,22 @@ class Settings:
         return _truthy(_env_lookup(self._env, "FAKE"))
 
     @property
+    def wire_capture_zones(self) -> list[str]:
+        """Zones named in ``HEARTHMAGE_WIRE_CAPTURE`` (comma-separated ids),
+        a diagnostic switch: with any zone named, every hub exchange is kept
+        in the history database and these zones' status is read either side
+        of each half hour. Anything that is not a zone id 1..255 is dropped,
+        and at most eight zones count."""
+        zones: list[str] = []
+        for part in (_env_lookup(self._env, "WIRE_CAPTURE") or "").split(","):
+            part = part.strip()
+            if part.isascii() and part.isdigit() and len(part) <= 3 and 1 <= int(part) <= 255:
+                zone = str(int(part))
+                if zone not in zones:
+                    zones.append(zone)
+        return zones[:8]
+
+    @property
     def bind_host(self) -> str:
         return _env_lookup(self._env, "BIND", "0.0.0.0")
 

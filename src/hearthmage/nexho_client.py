@@ -321,8 +321,13 @@ class NexhoLocalClient:
         energy_interval: float = 3600.0,
         on_zones=None,
         is_held=None,
+        on_exchange=None,
     ) -> None:
         self._addr = (hub_ip, port)
+        # Optional callback(command, reply or None for a timeout) for every
+        # exchange with the hub, called with the wire held: it must not block.
+        # A diagnostic tap; a failure in it never disturbs the exchange.
+        self._on_exchange = on_exchange
         # Optional callback(zone:int) -> bool: True while the app has a holiday
         # hold recorded for the zone. Its readings (the hold level) are then
         # not taken as the target turn_on restores; user setpoints still are.
@@ -499,6 +504,7 @@ class NexhoLocalClient:
                     self._wire.replied_at = time.monotonic()
                     reply = data.rstrip(_NULL).decode("ascii", errors="replace")
                     _log.debug("hub %s -> %s (%.0fms)", cmd, reply, (time.monotonic() - started) * 1000)
+                    self._tap(cmd, reply)
                     if on_reply is not None:
                         on_reply(reply)
                     return reply
@@ -508,6 +514,7 @@ class NexhoLocalClient:
                     # the quiet-gap clock too.
                     self._wire.replied_at = time.monotonic()
                     _log.debug("hub %s timed out after %.1fs", cmd, timeout)
+                    self._tap(cmd, None)
                     continue
                 except OSError as exc:  # noqa: BLE001 - surface transport failures
                     last_exc = exc
@@ -520,6 +527,14 @@ class NexhoLocalClient:
             raise HearthError(f"No response from hub for {cmd!r}{detail}")
         finally:
             self._wire_release(priority)
+
+    def _tap(self, cmd: str, reply: str | None) -> None:
+        if self._on_exchange is None:
+            return
+        try:
+            self._on_exchange(cmd, reply)
+        except Exception:  # noqa: BLE001 - a tap must not disturb the wire
+            _log.exception("on_exchange hook failed")
 
     def _let_hub_settle(self) -> None:
         """Wait out the quiet gap after the hub's last reply (see

@@ -4876,3 +4876,77 @@ def test_startup_keeps_outdoor_hours_and_models_for_the_same_or_no_place(tmp_pat
     appmod._forget_another_places_data()
     assert appmod.history.outdoor_series() == {7200: 4.0}
     assert "1" in appmod._models
+
+
+# ---- wire capture ----------------------------------------------------------
+
+def test_captured_exchanges_are_stored_clipped(tmp_path, monkeypatch):
+    import queue
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_wire_queue", queue.Queue(maxsize=3))
+    appmod._capture_exchange("R#1#1#0#0*?T/", "OK,14,05,005")
+    appmod._capture_exchange("R#1#1#0#0*?F/", None)
+    appmod._capture_exchange("X" * 500, "Y" * 500)
+    appmod._capture_exchange("dropped", "the queue is full")  # never blocks the wire
+    assert appmod._store_captured(block=False) == 3
+    rows = appmod.history.wire_series()
+    assert [(r["cmd"], r["reply"]) for r in rows[:2]] == [
+        ("R#1#1#0#0*?T/", "OK,14,05,005"), ("R#1#1#0#0*?F/", None)]
+    assert len(rows[2]["cmd"]) == 200 and len(rows[2]["reply"]) == 200
+    assert appmod._store_captured(block=False) == 0
+
+
+def test_status_probes_fall_either_side_of_each_half_hour():
+    import hearthmage.app as appmod
+
+    hour = 1_800_000_000 - 1_800_000_000 % 3600
+    assert appmod._next_probe(hour) == hour + 3 * 60
+    assert appmod._next_probe(hour + 3 * 60) == hour + 27 * 60
+    assert appmod._next_probe(hour + 30 * 60) == hour + 33 * 60
+    assert appmod._next_probe(hour + 40 * 60) == hour + 57 * 60
+    assert appmod._next_probe(hour + 58 * 60) == hour + 3600 + 3 * 60
+
+
+def test_a_status_probe_reads_each_zone_and_survives_a_silent_one(tmp_path, monkeypatch):
+    appmod = _with_energy(tmp_path, monkeypatch)
+    asked = []
+
+    class Client:
+        def read_status_raw(self, zone):
+            asked.append(zone)
+            if zone == "1":
+                raise HearthError("asleep")
+            return "OK"
+
+    monkeypatch.setattr(appmod, "_client", Client())
+    appmod._probe_status(["1", "4"])
+    assert asked == ["1", "4"]
+    monkeypatch.setattr(appmod, "_client", None)
+    appmod._probe_status(["1"])  # no client yet: nothing to do
+
+
+def test_wire_capture_stays_off_without_the_switch(tmp_path, monkeypatch):
+    from hearthmage.settings import Settings
+
+    appmod = _with_energy(tmp_path, monkeypatch)
+    monkeypatch.setattr(appmod, "_start_background", True)
+    monkeypatch.setattr(appmod, "_wire_started", False)
+    started = []
+    monkeypatch.setattr(appmod.threading, "Thread", lambda **kw: started.append(kw["name"]) or _NoThread())
+    appmod._start_wire_capture()
+    assert started == [] and appmod._wire_started is False
+    # Named zones but fake mode: still off.
+    monkeypatch.setattr(appmod, "settings", Settings(
+        str(tmp_path / "c.json"), env={"HEARTHMAGE_WIRE_CAPTURE": "1", "HEARTHMAGE_FAKE": "1"}))
+    appmod._start_wire_capture()
+    assert started == []
+    monkeypatch.setattr(appmod, "settings", Settings(str(tmp_path / "c.json"), env={"HEARTHMAGE_WIRE_CAPTURE": "1"}))
+    appmod._start_wire_capture()
+    appmod._start_wire_capture()  # once only
+    assert started == ["wire-writer", "wire-probe"]
+
+
+class _NoThread:
+    def start(self):
+        pass

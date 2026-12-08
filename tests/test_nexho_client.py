@@ -2991,3 +2991,34 @@ def test_a_zone_list_id_out_of_range_is_dropped_and_logged_once(caplog):
     rejected = [r for r in _warnings(caplog) if "zone list" in r]
     assert len(rejected) == 1 and "300" in rejected[0]
     client.set_temperature("2", 20)  # the real zones still work
+
+
+def test_every_exchange_reaches_the_tap_and_a_failing_tap_changes_nothing(monkeypatch):
+    import socket as real_socket
+
+    import hearthmage.nexho_client as nc
+
+    monkeypatch.setattr(nc, "_HUB_QUIET_GAP", 0.0)
+    answers = iter(["OK,14,05,005", None, "OK,15,00,005"])
+
+    def reply(cmd):
+        value = next(answers)
+        if value is None:
+            raise real_socket.timeout()
+        return value
+
+    _fake_hub(monkeypatch, reply)
+    seen = []
+
+    def tap(cmd, got):
+        seen.append((cmd, got))
+        raise RuntimeError("a broken tap")
+
+    client = NexhoLocalClient("10.0.0.99", on_exchange=tap)
+    assert client._ask("R#1#1#0#0*?T/", 1, 0.1) == "OK,14,05,005"
+    assert client._ask("R#1#1#0#0*?F/", 2, 0.1) == "OK,15,00,005"  # one timeout, then the answer
+    assert seen == [
+        ("R#1#1#0#0*?T/", "OK,14,05,005"),
+        ("R#1#1#0#0*?F/", None),
+        ("R#1#1#0#0*?F/", "OK,15,00,005"),
+    ]

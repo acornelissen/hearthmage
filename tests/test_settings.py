@@ -916,3 +916,12 @@ def test_location_rounds_a_hand_edited_value(tmp_path):
     path = tmp_path / "c.json"
     path.write_text(json.dumps({"location": {"latitude": 52.3712, "longitude": 4.8961}}))
     assert Settings(str(path), env={}).location == (52.4, 4.9)
+
+
+@pytest.mark.parametrize("raw, want", [
+    (None, []), ("", []), ("1", ["1"]), (" 1, 4 ,1", ["1", "4"]), ("01", ["1"]),
+    ("0,256,-1,x,1.5,٣,2", ["2"]), ("1,2,3,4,5,6,7,8,9,10", ["1", "2", "3", "4", "5", "6", "7", "8"]),
+])
+def test_wire_capture_zones_come_from_the_environment(tmp_path, raw, want):
+    env = {} if raw is None else {"HEARTHMAGE_WIRE_CAPTURE": raw}
+    assert Settings(str(tmp_path / "c.json"), env=env).wire_capture_zones == want
