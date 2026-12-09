@@ -925,3 +925,9 @@ def test_location_rounds_a_hand_edited_value(tmp_path):
 def test_wire_capture_zones_come_from_the_environment(tmp_path, raw, want):
     env = {} if raw is None else {"HEARTHMAGE_WIRE_CAPTURE": raw}
     assert Settings(str(tmp_path / "c.json"), env=env).wire_capture_zones == want
+
+
+@pytest.mark.parametrize("raw, want", [(None, []), ("1", ["1"]), ("1, 3", ["1", "3"]), ("x,0,999", [])])
+def test_off_zero_zones_come_from_the_environment(tmp_path, raw, want):
+    env = {} if raw is None else {"HEARTHMAGE_OFF_ZERO": raw}
+    assert Settings(str(tmp_path / "c.json"), env=env).off_zero_zones == want

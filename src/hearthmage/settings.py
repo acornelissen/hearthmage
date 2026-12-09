@@ -346,8 +346,18 @@ class Settings:
         in the history database and these zones' status is read either side
         of each half hour. Anything that is not a zone id 1..255 is dropped,
         and at most eight zones count."""
+        return self._zone_list("WIRE_CAPTURE")
+
+    @property
+    def off_zero_zones(self) -> list[str]:
+        """Zones named in ``HEARTHMAGE_OFF_ZERO`` (comma-separated ids), a
+        test switch: Off is sent to these as the vendor's ``*T0`` rather than
+        this app's 1 degree setpoint. Same rules as the capture zones."""
+        return self._zone_list("OFF_ZERO")
+
+    def _zone_list(self, name: str) -> list[str]:
         zones: list[str] = []
-        for part in (_env_lookup(self._env, "WIRE_CAPTURE") or "").split(","):
+        for part in (_env_lookup(self._env, name) or "").split(","):
             part = part.strip()
             if part.isascii() and part.isdigit() and len(part) <= 3 and 1 <= int(part) <= 255:
                 zone = str(int(part))

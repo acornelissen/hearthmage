@@ -3022,3 +3022,24 @@ def test_every_exchange_reaches_the_tap_and_a_failing_tap_changes_nothing(monkey
         ("R#1#1#0#0*?F/", None),
         ("R#1#1#0#0*?F/", "OK,15,00,005"),
     ]
+
+
+def test_off_is_sent_as_the_vendors_zero_only_for_the_zones_named():
+    # HEARTHMAGE_OFF_ZERO: a supervised test of *T0 on chosen zones (heatapp-local-l77).
+    sent: list[str] = []
+    client = NexhoLocalClient("10.0.0.99", off_zero_zones=["2", "x", "300"])
+    client._cached_zones = list(range(1, 17))
+    client._ask = lambda cmd, r, t, priority=False, **_: sent.append(cmd) or "OK"  # type: ignore[method-assign]
+    client.set_temperature("2", 0)
+    assert next(r for r in client.list_rooms() if r.id == "2").is_off is True
+    _queue_write(client, 2, 1.0)
+    client._drain_writes(2)
+    assert sent[-1] == "D#2#1#0#0*T0/"
+    client.set_temperature("3", 0)  # not named: still a 1 degree setpoint
+    _queue_write(client, 3, 1.0)
+    client._drain_writes(3)
+    assert sent[-1] == "D#3#1#0#0*T1/"
+    client.set_temperature("2", 18.5)  # a real target is never touched
+    _queue_write(client, 2, 18.5)
+    client._drain_writes(2)
+    assert sent[-1] == "D#2#1#0#0*T146/"

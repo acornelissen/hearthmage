@@ -322,8 +322,15 @@ class NexhoLocalClient:
         on_zones=None,
         is_held=None,
         on_exchange=None,
+        off_zero_zones=(),
     ) -> None:
         self._addr = (hub_ip, port)
+        # Zones whose Off goes out as the vendor's *T0, not this app's 1 degree
+        # setpoint (a supervised test, heatapp-local-l77). Everything else about
+        # Off is unchanged: a read-back of 0 already shows as off.
+        self._off_zero = {int(z) for z in off_zero_zones if str(z).isascii() and str(z).isdigit() and 1 <= int(z) <= _MAX_ZONE}
+        if self._off_zero:
+            _log.warning("Off is sent as *T0 for zones %s (test switch)", sorted(self._off_zero))
         # Optional callback(command, reply or None for a timeout) for every
         # exchange with the hub, called with the wire held: it must not block.
         # A diagnostic tap; a failure in it never disturbs the exchange.
@@ -1317,7 +1324,7 @@ class NexhoLocalClient:
         Nothing more is sent once ``target`` is no longer the zone's desired one
         (a newer target, or cancel_waiting_setpoint); that returns None, which
         is not a refusal by the hub."""
-        wire = _encode_setpoint(target)
+        wire = 0 if (target <= _OFF_TEMP and zone in self._off_zero) else _encode_setpoint(target)
         went_out = False
 
         def still_wanted() -> bool:

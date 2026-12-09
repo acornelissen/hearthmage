@@ -827,6 +827,7 @@ def get_client() -> HearthClient:
                 on_zones=_announce_zones,
                 is_held=_zone_held,
                 on_exchange=_capture_exchange if settings.wire_capture_zones else None,
+                off_zero_zones=settings.off_zero_zones,
             )
             client.start()  # begin background polling
             _client = client
