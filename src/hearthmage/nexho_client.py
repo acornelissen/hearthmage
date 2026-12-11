@@ -1341,11 +1341,26 @@ class NexhoLocalClient:
                 self._wire.note_sent(zone, time.monotonic())
 
     def _send_setpoint(self, zone: int, target: float, wire: int, still_wanted) -> bool | None:
+        """Send the setpoint, resending after a short gap while the hub answers
+        ER. The hub can answer ER to a command the radiator took (live
+        2026-12-11: it beeped for each resend), so before a resend the target
+        is read back; one the radiator already shows counts as acknowledged."""
+        cmd = f"D#{zone}#{self._modules(zone)}#0#0*T{wire}/"
         try:
-            resp = self._ask_until_answered(
-                f"D#{zone}#{self._modules(zone)}#0#0*T{wire}/", "OK", priority=True,
-                still_wanted=still_wanted, on_reply=lambda reply: self._note_ack(zone, target, reply),
-            )
+            resp = ""
+            for attempt in range(_ER_ATTEMPTS):
+                resp = self._ask(
+                    cmd, _WRITE_RETRIES, _WRITE_TIMEOUT, priority=True, still_wanted=still_wanted,
+                    on_reply=lambda reply: self._note_ack(zone, target, reply),
+                )
+                if not resp.startswith("ER") or attempt + 1 == _ER_ATTEMPTS:
+                    break
+                if not still_wanted():
+                    raise _Withdrawn(cmd)  # nothing more to send, so no gap to wait out
+                time.sleep(_ER_GAP)
+                if self._reads_back(zone, target, wire, still_wanted):
+                    _log.info("zone %s setpoint %s acknowledged (read back after %s)", zone, target, resp)
+                    return True
             acked = resp == "OK"  # the vendor treats "OK,<...>" as a command error
             if acked:
                 _log.info("zone %s setpoint %s acknowledged", zone, target)
@@ -1358,6 +1373,28 @@ class NexhoLocalClient:
         except HearthError:
             _log.warning("zone %s setpoint %s: no response from hub", zone, target)
             return False
+
+    def _reads_back(self, zone: int, target: float, wire: int, still_wanted) -> bool:
+        """True if the radiator's status shows the setpoint ``wire`` decodes
+        to. A match is noted as an ack with the wire still held, as a real OK
+        is (see _note_ack). A read that fails or does not parse is a no."""
+        matched = False
+
+        def on_reply(reply: str) -> None:
+            nonlocal matched
+            _, shown = _parse_status(reply)
+            if shown is not None and shown == _decode_setpoint(wire):
+                matched = True
+                self._note_ack(zone, target, "OK")
+
+        try:
+            self._ask(
+                f"R#{zone}#1#0#0*?T/", 1, _READ_TIMEOUT, priority=True,
+                still_wanted=still_wanted, on_reply=on_reply,
+            )
+        except HearthError:
+            return False
+        return matched
 
     # ---- per-radiator element config (*?E read / *SEP write) -------------
     # Element parameters are addressed by (group, index): read with

@@ -999,7 +999,8 @@ def test_setpoint_write_needs_a_bare_ok_and_resends_on_er(monkeypatch):
     client._ask = lambda cmd, *a, **k: "OK,1"  # type: ignore[method-assign]
     assert client._send_once(1, 20.0) is False  # vendor: OK,<...> is a command error
     replies = ["ER,1", "OK"]
-    client._ask = lambda cmd, *a, **k: replies.pop(0)  # type: ignore[method-assign]
+    # Between sends the target is read back (heatapp-local-vif); here it fails.
+    client._ask = lambda cmd, *a, **k: "ER,1" if "*?T" in cmd else replies.pop(0)  # type: ignore[method-assign]
     assert client._send_once(1, 20.0) is True  # resent after the transient ER
 
 
@@ -3043,3 +3044,85 @@ def test_off_is_sent_as_the_vendors_zero_only_for_the_zones_named():
     _queue_write(client, 2, 18.5)
     client._drain_writes(2)
     assert sent[-1] == "D#2#1#0#0*T146/"
+
+
+# ---- setpoint read back after ER (heatapp-local-vif) ------------------------
+# Live 2026-12-11, zone 4: the hub answered ER,1 to a setpoint the radiator had
+# taken (it beeped), so each resend beeped again, three times in all.
+
+
+def _readback_hub(monkeypatch, client, zone, set_replies, status_replies):
+    """A hub that answers *T writes and *?T reads from their own queues."""
+    _zone_ready(client, zone=zone)
+
+    def reply(cmd):
+        if "*T" in cmd:
+            return set_replies.pop(0)
+        if "*?T" in cmd:
+            return status_replies.pop(0)
+        raise AssertionError(f"unexpected command {cmd!r}")
+
+    return _fake_hub(monkeypatch, reply)
+
+
+def test_after_er_a_target_the_radiator_already_shows_is_not_sent_again(monkeypatch):
+    client = NexhoLocalClient("10.0.0.99")
+    _queue_write(client, 4, 15.0)
+    sent = _readback_hub(monkeypatch, client, 4, ["ER,1"], ["OK,12,03,015"])
+    assert client._send_once(4, 15.0) is True
+    assert [c for c in sent if "*T" in c] == ["D#4#1#0#0*T15/"]  # one beep
+    assert "R#4#1#0#0*?T/" in sent
+    assert client._acked[4][0] == 15.0  # noted with the wire held, as an OK is
+
+
+def test_after_er_a_target_the_radiator_does_not_show_is_sent_again(monkeypatch):
+    client = NexhoLocalClient("10.0.0.99")
+    _queue_write(client, 4, 15.0)
+    sent = _readback_hub(monkeypatch, client, 4, ["ER,1", "OK"], ["OK,12,03,005"])
+    assert client._send_once(4, 15.0) is True
+    assert [c for c in sent if "*T" in c] == ["D#4#1#0#0*T15/"] * 2
+
+
+def test_after_er_a_read_back_that_fails_sends_again(monkeypatch):
+    client = NexhoLocalClient("10.0.0.99")
+    _queue_write(client, 4, 15.0)
+    sent = _readback_hub(monkeypatch, client, 4, ["ER,1", "OK"], ["ER,1"])
+    assert client._send_once(4, 15.0) is True
+    assert [c for c in sent if "*T" in c] == ["D#4#1#0#0*T15/"] * 2
+
+
+def test_after_er_a_half_degree_and_off_read_back_as_sent(monkeypatch):
+    client = NexhoLocalClient("10.0.0.99", off_zero_zones=["4"])
+    _queue_write(client, 4, 15.5)
+    sent = _readback_hub(monkeypatch, client, 4, ["ER,1"], ["OK,12,03,143"])
+    assert client._send_once(4, 15.5) is True
+    _queue_write(client, 4, 1.0)
+    sent = _readback_hub(monkeypatch, client, 4, ["ER,1"], ["OK,12,03,000"])
+    assert client._send_once(4, 1.0) is True
+    assert [c for c in sent if "*T" in c] == ["D#4#1#0#0*T0/"]
+
+
+def test_after_er_every_try_that_fails_still_gives_up_as_before(monkeypatch):
+    import hearthmage.nexho_client as nc
+
+    client = NexhoLocalClient("10.0.0.99")
+    _queue_write(client, 4, 15.0)
+    n = nc._ER_ATTEMPTS
+    sent = _readback_hub(monkeypatch, client, 4, ["ER,1"] * n, ["OK,12,03,005"] * (n - 1))
+    assert client._send_once(4, 15.0) is False
+    assert len([c for c in sent if "*T" in c]) == n
+    assert len([c for c in sent if "*?T" in c]) == n - 1  # none after the last try
+
+
+def test_a_setpoint_withdrawn_before_the_read_back_is_not_read_or_sent(monkeypatch):
+    client = NexhoLocalClient("10.0.0.99")
+    _queue_write(client, 4, 15.0)
+    _zone_ready(client, zone=4)
+
+    def reply(cmd):
+        client.cancel_waiting_setpoint("4")
+        return "ER,1"
+
+    sent = _fake_hub(monkeypatch, reply)
+    assert client._send_once(4, 15.0) is None
+    assert sent == ["D#4#1#0#0*T15/"]

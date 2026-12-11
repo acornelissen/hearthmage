@@ -115,6 +115,11 @@ R#<zone>#1#0#0*?P<day>/  ->  OK,P<day>,11,<b1>,<b2>,<b3>,<b4>,<b5>,<b6>
 - A `*P#` write can get `ER,1` straight back (radiator missed the RF window)
   and the identical write a few seconds later `OK`; the vendor app resends on
   `ER`, and so does this app for program reads, writes and `*ON`/`*OFF`.
+- `ER,1` to a setpoint (`*T`) does not mean the radiator missed it (observed
+  2026-12-11, zone 4: the radiator beeped for each of three sends, the first
+  two answered `ER,1`, so the radiator's reply was what got lost). Before a
+  resend this app reads `*?T` and stops if the radiator already shows the
+  target, so it beeps once.
 
 `R#<zone>#1#0#0*OD<day>/` is the older per-day read the app uses on its
 normal sync path, expecting `OK,` plus 35 fields; a bare `OK` is treated by the
