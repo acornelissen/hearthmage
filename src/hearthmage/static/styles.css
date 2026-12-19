@@ -918,6 +918,7 @@ a.link-btn:hover { text-decoration: underline; }
 }
 .save-list a { color: inherit; font-weight: 700; }
 .waste-diag { margin-top: .8rem; }
+.waste-list .waste-diag { flex: 1 0 100%; min-width: 0; margin: 0; }
 .waste-diag summary { cursor: pointer; font-weight: 700; min-height: 2.75rem; display: flex; align-items: center; }
 .waste-diag summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .waste-table { border-collapse: collapse; margin: .3rem 0 .6rem; font-variant-numeric: tabular-nums; }

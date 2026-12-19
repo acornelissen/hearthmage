@@ -275,6 +275,15 @@ period, how many readings there are, and a line chart. History builds up while
 the app runs, so a fresh install shows "Not enough readings yet" until the app
 has been watching for a while.
 
+Under **Heating nobody asked for**, expand **Controller replies** for a rise.
+HearthMage reads the full status and holiday replies when it detects a rise
+and when it closes the event. Closure happens when the target calls for heat
+again or more than 15 minutes pass without a new peak. Each reply has its own
+receipt time. A missed reply leaves the other available. Older events may have
+only a status reading. RH[14] is the raw holiday field at index 14, counting
+from zero. Its meaning is unknown. A temperature rise alone cannot confirm
+electricity use.
+
 ## Settings
 
 The **Settings** page (gear icon) is where you connect to the hub, name rooms,

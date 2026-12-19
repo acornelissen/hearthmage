@@ -119,6 +119,7 @@ class HistoryStore:
                 "CREATE INDEX IF NOT EXISTS ix_status_zone_kind_ts "
                 "ON status_snapshots(zone, kind, ts)"
             )
+            conn.execute("CREATE INDEX IF NOT EXISTS ix_status_event ON status_snapshots(event_id)")
 
     # ---- temperature -----------------------------------------------------
 
@@ -301,15 +302,17 @@ class HistoryStore:
             # snapshot at or before each kept heating one (the event's baseline).
             live = "(SELECT id FROM waste_events WHERE open = 1 OR start_ts >= :c)"
             conn.execute(
-                "DELETE FROM status_snapshots WHERE ts < :c "
-                f"AND (event_id IS NULL OR event_id NOT IN {live}) "
+                # Closure may be newer than the cutoff even when its event expires.
+                # Remove it too, before SQLite can reuse the event id.
+                f"DELETE FROM status_snapshots WHERE event_id NOT IN {live} AND event_id IS NOT NULL "
+                "OR (event_id IS NULL AND ts < :c "
                 # One indexed lookup per kept heating snapshot. NULLs are filtered
                 # out: a NULL inside NOT IN would make the delete remove nothing.
                 "AND id NOT IN (SELECT baseline FROM (SELECT (SELECT r.id FROM status_snapshots r "
                 "WHERE r.zone = h.zone AND r.kind = 'rest' AND r.ts <= h.ts "
                 "ORDER BY r.ts DESC LIMIT 1) AS baseline "
                 "FROM status_snapshots h WHERE h.kind = 'heating' "
-                f"AND (h.ts >= :c OR h.event_id IN {live})) WHERE baseline IS NOT NULL)",
+                f"AND (h.ts >= :c OR h.event_id IN {live})) WHERE baseline IS NOT NULL))",
                 {"c": cutoff},
             )
             conn.execute("DELETE FROM waste_events WHERE open = 0 AND start_ts < ?", (cutoff,))
@@ -383,7 +386,7 @@ class HistoryStore:
     def record_status(
         self, zone: str, ts: float, kind: str, raw: str, event_id: int | None = None
     ) -> None:
-        """Store a raw ``*?F`` reply; ``kind`` is "rest" or "heating"."""
+        """Store a raw status or holiday reply with its actual capture time."""
         with self._lock, self._connect() as conn:
             conn.execute(
                 "INSERT INTO status_snapshots (zone, ts, kind, raw, event_id) VALUES (?, ?, ?, ?, ?)",
@@ -422,8 +425,23 @@ class HistoryStore:
 
     def status_for_event(self, event_id: int) -> dict | None:
         return self._one(
-            "SELECT * FROM status_snapshots WHERE event_id = ? ORDER BY ts LIMIT 1", (int(event_id),)
+            "SELECT * FROM status_snapshots WHERE event_id = ? AND kind = 'heating' "
+            "ORDER BY ts LIMIT 1", (int(event_id),)
         )
+
+    def event_snapshots(self, event_ids: list[int]) -> dict[int, dict[str, dict]]:
+        """Group the displayed events' replies by event and capture kind."""
+        if not event_ids:
+            return {}
+        marks = ",".join("?" for _ in event_ids)
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM status_snapshots WHERE event_id IN ({marks})", event_ids
+            ).fetchall()
+        grouped: dict[int, dict[str, dict]] = {}
+        for row in rows:
+            grouped.setdefault(row["event_id"], {})[row["kind"]] = dict(row)
+        return grouped
 
     def _one(self, sql: str, params: tuple) -> dict | None:
         with self._lock, self._connect() as conn:

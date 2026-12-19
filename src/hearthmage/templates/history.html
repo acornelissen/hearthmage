@@ -100,12 +100,23 @@
         <li>
           <span class="sched-time">{{ e.when }}</span>
           <span>{{ e.minutes }} min, {{ '%+.1f'|format(e.rise) }}&deg;C, target {{ '%g'|format(e.setpoint) }}&deg;C{% if e.ongoing %} (ongoing){% endif %}</span>
+          {% if e.replies %}
+          <details class="waste-diag">
+            <summary aria-label="Controller replies for {{ e.when }}">Controller replies</summary>
+            <p class="panel-note">Only successful reads are shown. Closure can follow the peak by 15 minutes or more.</p>
+            {% for reply in e.replies %}
+            <p class="panel-note raw"><strong>{{ reply.label }}</strong> · {{ reply.when }}
+              {% if reply.field14 is not none %} · RH[14] = {{ reply.field14 }}{% endif %}
+              <br><code>{{ reply.raw }}</code></p>
+            {% endfor %}
+          </details>
+          {% endif %}
         </li>
         {% endfor %}
       </ul>
       {% if z.waste.captured %}
       <details class="waste-diag">
-        <summary>Radiator status during the latest one</summary>
+        <summary>Latest captured status compared with rest</summary>
         {% if z.waste.changes %}
         <p class="panel-note">Status fields that differed from the radiator at rest
           (room temperature and clock left out):</p>

@@ -410,3 +410,13 @@ def test_wire_capture_is_stored_in_order_and_pruned_with_the_readings(tmp_path):
     assert [r["ts"] for r in store.wire_series(101.0, 200.0)] == [101.0]
     assert store.prune_old(6000.0, 2000.0)
     assert [r["ts"] for r in store.wire_series()] == [5000.0]
+
+
+def test_event_closure_snapshots_expire_with_their_event(tmp_path):
+    store = HistoryStore(str(tmp_path / "history.db"))
+    event = store.start_waste_event("1", 490, 13, 5, 501, 14)
+    store.update_waste_event(event, 501, 14, open_=False)
+    store.record_status("1", 520, "holiday_end", "old", event)
+    assert store.status_for_event(event) is None
+    store.prune_old(now=1000, retain_seconds=500)
+    assert store.event_snapshots([event]) == {}  # SQLite may reuse the id

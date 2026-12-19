@@ -5164,3 +5164,47 @@ def test_a_struggling_room_is_not_given_the_capped_warm_up_as_a_figure(tmp_path,
     monkeypatch.setattr(appmod.occupancy_advice, "history_findings", fake)
     appmod._occupancy_findings("1", {0: [(0, 60)]}, [], None, [Struggles()], None, 0.0, None, 1_800_000_000.0)
     assert seen["lead"] == 240 and seen["lead_known"] is False
+
+
+def test_controller_replies_at_detection_and_closure(client, tmp_path, monkeypatch):
+    class Probe(FakeHearthClient):
+        holidays = iter([6, 0])
+
+        def read_holiday_raw(self, zone):
+            return f"OK,RH,13,6,5,10,23,59,5,253,253,0,0,253,{next(self.holidays)},1,0"
+
+    hub = Probe([Room("1", "Living Room", 13.0, 5.0, is_off=False, min_temp=5.0, max_temp=30.0)])
+    appmod = _with_waste(tmp_path, monkeypatch, hub)
+    start = appmod.time.time() - 3600
+    _fast_rise(appmod, start=start)
+    _join_status_captures()
+    [event] = appmod.history.waste_events("1")
+    key = event["id"]
+    assert set(appmod.history.event_snapshots([key])[key]) == {"heating", "holiday_start"}
+    appmod._check_waste("1", start + 36 * 60, 13.9, 5)
+    _join_status_captures()
+    rows = appmod.history.event_snapshots([key])[key]
+    assert set(rows) == {"heating", "holiday_start", "ended", "holiday_end"}
+    assert rows["holiday_start"]["raw"].endswith(",6,1,0")
+    assert rows["holiday_end"]["raw"].endswith(",0,1,0")
+    page = client.get("/history").text
+    assert "RH[14] = 6" in page and "RH[14] = 0" in page
+    assert "Closure · Status" in page and "Detection · Holiday" in page
+
+
+def test_missed_status_does_not_drop_holiday_or_mix_events(tmp_path, monkeypatch):
+    class Intermittent:
+        def read_status_raw(self, zone):
+            raise HearthError("asleep")
+
+        def read_holiday_raw(self, zone):
+            return "OK,RH,13,6,5,10,23,59,5,253,253,0,0,253,6,1,0"
+
+    appmod = _with_waste(tmp_path, monkeypatch, Intermittent())
+    _fast_rise(appmod)
+    _join_status_captures()
+    [event] = appmod.history.waste_events("1")
+    key = event["id"]
+    assert appmod.history.status_for_event(key) is None
+    assert set(appmod.history.event_snapshots([key])[key]) == {"holiday_start"}
+    assert appmod.history.event_snapshots([key + 1]) == {}

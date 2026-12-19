@@ -3126,3 +3126,20 @@ def test_a_setpoint_withdrawn_before_the_read_back_is_not_read_or_sent(monkeypat
     sent = _fake_hub(monkeypatch, reply)
     assert client._send_once(4, 15.0) is None
     assert sent == ["D#4#1#0#0*T15/"]
+
+
+def test_holiday_snapshot_keeps_the_full_reply():
+    raw = "OK,RH,10,3,17,10,23,59,5,253,253,0,0,253,6,1,0,0,0,0,0,0,0,0,0"
+    client = make_client({"R#1#1#0#0*?RH/": raw})
+    assert client.read_holiday_raw("1") == raw
+    with pytest.raises(HearthError):
+        client.read_holiday_raw("99")
+
+
+@pytest.mark.parametrize("reply", [
+    "ER,1", "OK,7", "OK,RH,1,2", "OK,RH," + "0," * 12 + "256",
+    "OK,RH," + "0," * 12 + "<script>", "OK,RH," + "0," * 64 + "1",
+])
+def test_holiday_snapshot_rejects_wrong_or_malformed_replies(reply):
+    with pytest.raises(HearthError):
+        make_client({"R#1#1#0#0*?RH/": reply}).read_holiday_raw("1")

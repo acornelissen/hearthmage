@@ -1553,6 +1553,16 @@ class NexhoLocalClient:
             self._detach_read("holiday", zone)
         _require_ok(resp, f"Holiday clear failed for zone {zone}")
 
+    def read_holiday_raw(self, room_id: str) -> str:
+        """Capture the full holiday reply, including the undocumented tail."""
+        zone = self._require_zone(room_id)
+        raw = self._ask_until_answered(f"R#{zone}#1#0#0*?RH/", "OK,RH,", priority=False)
+        parts = raw.split(",")
+        if (parts[:2] != ["OK", "RH"] or not 14 <= len(parts) <= 64
+                or any(len(p) > 3 or _digits(p) is None or int(p) > 255 for p in parts[2:])):
+            raise HearthError(f"Invalid holiday snapshot for zone {zone}")
+        return raw
+
     def read_holiday(self, room_id: str) -> dict | None:
         """Read a zone's holiday hold; None if the radiator did not answer."""
         zone = self._require_zone(room_id)

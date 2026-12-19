@@ -166,7 +166,7 @@ def _record_reading(zone: int, current, setpoint) -> None:
 
 def _check_waste(zone: str, ts: float, current, setpoint) -> None:
     """Feed a reading to the waste detector; store events and capture the
-    radiator's status when one starts (and now and then at rest, to compare)."""
+    radiator's replies at detection and closure, plus a resting baseline."""
     change = waste.feed(zone, ts, current, setpoint)
     if change is None:
         if waste.baseline_due(zone, ts, current, setpoint):
@@ -184,21 +184,29 @@ def _check_waste(zone: str, ts: float, current, setpoint) -> None:
         _capture_status(zone, "heating", event.id)
     elif event.id is not None:
         history.update_waste_event(event.id, event.peak_ts, event.peak_temp, open_=kind == "update")
+        if kind == "end":
+            _capture_status(zone, "ended", event.id)
 
 
 def _capture_status(zone: str, kind: str, event_id: int | None = None) -> None:
-    """Read the radiator's raw status (``*?F``) in the background and keep it."""
-    read = getattr(_client, "read_status_raw", None)
-    if read is None:
-        return
+    """Use the same client for both reads. Keep each successful reply independently."""
+    client = _client
+    reads = [(kind, "read_status_raw")]
+    if event_id is not None:
+        reads.append(("holiday_start" if kind == "heating" else "holiday_end", "read_holiday_raw"))
 
     def capture() -> None:
-        try:
-            raw = read(zone)
-        except HearthError as exc:
-            _waste_log.info("zone %s %s status capture failed: %s", zone, kind, exc)
-            return
-        history.record_status(zone, datetime.now(timezone.utc).timestamp(), kind, raw, event_id)
+        for label, method in reads:
+            read = getattr(client, method, None)
+            if read is None:
+                continue
+            try:
+                raw = read(zone)
+                history.record_status(zone, datetime.now(timezone.utc).timestamp(), label, raw, event_id)
+            except HearthError as exc:
+                _waste_log.info("zone %s %s capture failed: %s", zone, label, exc)
+            except Exception:  # one failed snapshot must not discard the other
+                _waste_log.exception("zone %s %s capture failed", zone, label)
 
     threading.Thread(target=capture, name="status-capture", daemon=True).start()
 
@@ -1931,11 +1939,37 @@ def _chart(
 _WASTE_DAYS = 30  # how far back the history page lists waste events
 
 
+def _event_replies(snapshots: dict) -> list[dict]:
+    """Show actual receipt times. The detector closes a rise after its peak."""
+    replies = []
+    for kind, label in (("heating", "Detection · Status"), ("holiday_start", "Detection · Holiday"),
+                        ("ended", "Closure · Status"), ("holiday_end", "Closure · Holiday")):
+        row = snapshots.get(kind)
+        if row:
+            parts = row["raw"].split(",")
+            replies.append({
+                "label": label,
+                "when": datetime.fromtimestamp(row["ts"]).strftime("%d %b %H:%M:%S"),
+                "raw": row["raw"],
+                "field14": parts[14] if kind.startswith("holiday") and len(parts) > 14 else None,
+            })
+    return replies
+
+
 def _waste_view(zone: str) -> dict:
     """A zone's recent heating-nobody-asked-for events, for the history page."""
     since = datetime.now(timezone.utc).timestamp() - _WASTE_DAYS * 86400
     events = []
-    for e in history.waste_events(zone, since_ts=since, limit=20):
+    recent = history.waste_events(zone, since_ts=since, limit=20)
+    snapshots = history.event_snapshots([e["id"] for e in recent])
+    changes, captured = [], None
+    for e in recent:
+        replies = snapshots.get(e["id"], {})
+        heating = replies.get("heating")
+        if heating and captured is None:
+            rest = history.rest_status_before(zone, heating["ts"])
+            changes = status_diff(rest["raw"] if rest else None, heating["raw"])
+            captured = {"heating": heating["raw"], "rest": rest["raw"] if rest else None}
         start = datetime.fromtimestamp(e["start_ts"])
         end = datetime.fromtimestamp(e["peak_ts"])
         events.append({
@@ -1944,15 +1978,8 @@ def _waste_view(zone: str) -> dict:
             "rise": e["peak_temp"] - e["start_temp"],
             "setpoint": e["setpoint"],
             "ongoing": bool(e["open"]),
+            "replies": _event_replies(replies),
         })
-    changes, captured = [], None
-    for e in history.waste_events(zone, since_ts=since, limit=20):
-        heating = history.status_for_event(e["id"])
-        if heating:  # the most recent event that has a status capture
-            rest = history.rest_status_before(zone, heating["ts"])
-            changes = status_diff(rest["raw"] if rest else None, heating["raw"])
-            captured = {"heating": heating["raw"], "rest": rest["raw"] if rest else None}
-            break
     return {
         "events": events,
         "total_minutes": sum(ev["minutes"] for ev in events),
