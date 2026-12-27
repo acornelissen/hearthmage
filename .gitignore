@@ -19,6 +19,7 @@ __pycache__/
 .beads/
 .claude/
 .agents/
+.codex/
 AGENTS.md
 docs/superpowers/
 
