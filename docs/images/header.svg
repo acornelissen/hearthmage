@@ -1,68 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" width="1280" height="360" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" width="1280" height="300" role="img" aria-labelledby="t d">
   <title id="t">HearthMage</title>
-  <desc id="d">Local control for Farho Nexho NT heating. LAN-only, no cloud, no account.</desc>
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2a2019"/>
-      <stop offset="1" stop-color="#14110e"/>
-    </linearGradient>
-    <radialGradient id="glow-left" cx="176" cy="180" r="460" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ff6b4a" stop-opacity=".42"/>
-      <stop offset="1" stop-color="#ff6b4a" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glow-right" cx="1067" cy="200" r="330" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#f6a623" stop-opacity=".26"/>
-      <stop offset="1" stop-color="#f6a623" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="heat" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#f6a623"/>
-      <stop offset=".6" stop-color="#ff6b4a"/>
-      <stop offset="1" stop-color="#e8452b"/>
-    </linearGradient>
-    <clipPath id="card"><rect width="1280" height="360" rx="28"/></clipPath>
-  </defs>
-
-  <g clip-path="url(#card)">
-    <rect width="1280" height="360" fill="url(#bg)"/>
-    <rect width="1280" height="360" fill="url(#glow-left)"/>
-    <rect width="1280" height="360" fill="url(#glow-right)"/>
-    <rect y="354" width="1280" height="6" fill="url(#heat)" opacity=".9"/>
-  </g>
-
-  <!-- App icon -->
-  <g transform="translate(96 100) scale(.3125)">
+  <desc id="d">Local control for Farho Nexho NT heating.</desc>
+  <rect width="1280" height="300" rx="24" fill="#1b1612"/>
+  <g transform="translate(604 54) scale(.140625)">
     <rect width="512" height="512" rx="96" fill="#e8452b"/>
     <path d="M256 96c22 78-44 104-44 168a44 44 0 0 0 88 0c44 40 66 66 66 128a110 110 0 1 1-220 0c0-104 110-124 110-296z" fill="#faf4ec"/>
   </g>
-
-  <!-- Wordmark -->
-  <g font-family="'Avenir Next', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif">
-    <text x="296" y="176" font-size="76" font-weight="700" letter-spacing="-1.5" fill="#faf4ec">HearthMage</text>
-    <text x="299" y="222" font-size="26" fill="#f3ece1" fill-opacity=".86">Local control for Farho Nexho NT heating</text>
-    <text x="299" y="262" font-size="15" font-weight="600" letter-spacing="2.4" fill="#ffb59e">LAN-ONLY  ·  NO CLOUD  ·  NO ACCOUNT</text>
-  </g>
-
-  <!-- Radiator -->
-  <g fill="none" stroke="#ffb59e" stroke-width="5" stroke-linecap="round" opacity=".5">
-    <path d="M985 96c-12-14 12-24 0-40"/>
-    <path d="M1067 90c-12-14 12-24 0-40"/>
-    <path d="M1149 96c-12-14 12-24 0-40"/>
-  </g>
-  <g fill="url(#heat)">
-    <rect x="940" y="124" width="26" height="150" rx="13"/>
-    <rect x="978" y="124" width="26" height="150" rx="13"/>
-    <rect x="1016" y="124" width="26" height="150" rx="13"/>
-    <rect x="1054" y="124" width="26" height="150" rx="13"/>
-    <rect x="1092" y="124" width="26" height="150" rx="13"/>
-    <rect x="1130" y="124" width="26" height="150" rx="13"/>
-    <rect x="1168" y="124" width="26" height="150" rx="13"/>
-  </g>
-  <g fill="#faf4ec" fill-opacity=".9">
-    <rect x="932" y="146" width="270" height="8" rx="4"/>
-    <rect x="932" y="244" width="270" height="8" rx="4"/>
-  </g>
-  <g fill="#ab9d8c">
-    <rect x="958" y="274" width="8" height="22" rx="3"/>
-    <rect x="1168" y="274" width="8" height="22" rx="3"/>
+  <g font-family="'Avenir Next', 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" text-anchor="middle">
+    <text x="640" y="196" font-size="52" font-weight="700" letter-spacing="-1" fill="#faf4ec">HearthMage</text>
+    <text x="640" y="236" font-size="20" fill="#ab9d8c">Local control for Farho Nexho NT heating</text>
   </g>
 </svg>

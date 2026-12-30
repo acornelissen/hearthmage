@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/header.svg" alt="HearthMage: local control for Farho Nexho NT heating. LAN-only, no cloud, no account." width="100%">
+  <img src="docs/images/header.svg" alt="HearthMage: local control for Farho Nexho NT heating" width="100%">
 </p>
 
 # HearthMage
