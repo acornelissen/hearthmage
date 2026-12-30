@@ -63,7 +63,9 @@ on the settings page rather than touching the volume directly.
 
 Set a password and MQTT broker (and, if auto-discovery doesn't find the hub,
 a fixed `HEARTHMAGE_BASE_IP`) by uncommenting the `environment` entries in the
-compose file. To build and run it anywhere Docker is present:
+compose file. If you change `HEARTHMAGE_PORT`, the image's health check still
+asks port 8080 and will report the container unhealthy. To build and run it
+anywhere Docker is present:
 
     docker compose -f deploy/docker-compose.yml up -d --build
 

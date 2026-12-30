@@ -348,6 +348,14 @@ manufacturer's server, which their app can use to reach the hub from outside
 your home. HearthMage works without it; tap **Turn off** to stop it, or
 **Turn on** to allow it again.
 
+**Backup & restore.** Your settings and schedules are kept by HearthMage, so keep a copy.
+Tap **Export backup** to download a file with your settings and schedules.
+To restore, choose a backup file and tap **Restore**. HearthMage also snapshots
+every change automatically, and a restore snapshots the current state first, so
+it can be undone. (Exports never include your passwords or your outdoor
+location; those stay on the server. A restore keeps the location already set
+there, unless the file is an older export that still carries one.)
+
 **Signed-in devices** (only when a password is set). Lists every browser that
 is signed in: its name (like "Firefox on macOS"), its approximate network
 address, when it was last seen, and when it signed in. Your current browser is
@@ -356,14 +364,6 @@ its own **Sign out** button, and **Sign out all other devices** signs out
 everything except the browser you are using; a lost phone, for example. The
 page confirms with "Signed out that device." A device that goes 90 days
 without being used is signed out on its own.
-
-**Backup & restore.** Your schedules live only in HearthMage, so keep a copy.
-Tap **Export backup** to download a file with your settings and schedules.
-To restore, choose a backup file and tap **Restore**. HearthMage also snapshots
-every change automatically, and a restore snapshots the current state first, so
-it can be undone. (Exports never include your passwords or your outdoor
-location; those stay on the server. A restore keeps the location already set
-there, unless the file is an older export that still carries one.)
 
 ## Home Assistant
 

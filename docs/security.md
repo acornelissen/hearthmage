@@ -72,6 +72,25 @@ it expects from you.
   turns on uvicorn's own proxy-header handling, which trusts `X-Forwarded-For`
   and `X-Forwarded-Proto` from `127.0.0.1` before the app's check runs.
 
+## Also built in
+
+- **No sign-in for `/healthz`.** It answers without a session even when a
+  password is set, so a monitor or the Docker health check can read it. It
+  reports whether the hub is answering and how fresh each zone is.
+- **Response headers.** Every response carries a Content-Security-Policy
+  without `unsafe-inline`, plus `nosniff`, frame, referrer and permissions
+  policies. The API docs pages (`/docs`, `/openapi.json`) are off.
+- **Upload limits.** A form post is capped at 64 KiB and a backup import at
+  about 1 MiB; anything larger gets `413`.
+- **Hub and broker stay on the LAN.** The hub address must be a private IPv4
+  address. The MQTT broker must be a private address, loopback or a LAN name,
+  and is checked again each time the app connects. The stored MQTT password is
+  only ever sent to the broker it was entered for.
+- **Private files.** The config, sessions, schedules, history and backups are
+  written owner-only (mode 0600; the `backups/` folder 0700).
+- **Exports hold no secrets.** A backup export leaves out the session key, the
+  MQTT password, the outdoor location and the times each room is in use.
+
 ## Reaching it from outside
 
 **Use Tailscale.** Install Tailscale on the NAS and open the app
