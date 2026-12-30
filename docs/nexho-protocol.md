@@ -378,8 +378,9 @@ the `*RH` fields, and write handling. Other findings:
 
 ## Not available on the LAN protocol
 
-- **Turning a heater off is available** via `*T0` (a 0 setpoint renders the zone
-  off, confirmed live above) — it is only **structural** zone enable/disable and
+- **Turning a heater off is available**: `*T0` rendered a zone off in a live
+  test, but did not do so reliably in daily use, so this app sends `*T1` (see
+  "OFF and half degrees"). It is only **structural** zone enable/disable and
   **scene/preset activation** that have no single-packet opcode; the vendor app
   implements those as low-level memory writes (`OPMW<addr>,<val>/`, `OPZ*`).
   Program activation (`*ON`/`*OFF`, above) is the other on/off-shaped command

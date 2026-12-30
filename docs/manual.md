@@ -92,6 +92,8 @@ Reading a card:
   - **NO ANSWER** — the radiator has not answered for more than ten minutes, for
     example because it is switched off at the wall. The card keeps showing its
     last reading and says how long it has been silent.
+  - **OFF / NOT RESPONDING** — the radiator has not answered since HearthMage
+    started, so there is no reading to show yet.
 
 Readings refresh on their own every few seconds, so you can leave the screen
 open and watch it update. The **Target** box follows the hub too: a change made
@@ -110,8 +112,8 @@ On a room card, use the **minus** and **plus** buttons to choose a target, then
 tap **Set target**. Targets move in half-degree steps, so you can ask for 20.5
 as easily as 20 or 21.
 
-Tap **Off** to switch the radiator off completely. To turn it back on, pick a
-target and tap **Set target** again.
+Tap **Off** to switch the radiator off. To turn it back on, pick a target and
+tap **Set target** again. Targets run from 5 to 30 °C.
 
 Your change is sent to the radiator over the network. The card updates
 immediately to show the new target, and the status pill follows once the
@@ -140,9 +142,15 @@ create or change one, use **New pattern**:
    several at once.
 4. Tap **Save & apply**.
 
-The pattern is saved and pushed to the hub. If a radiator is asleep when you
-save, HearthMage keeps trying in the background: after a minute at first, then
-less often (up to every 30 minutes) while the radiator stays unreachable.
+The pattern is saved and pushed to the radiator. HearthMage then reads the
+week back and shows **synced** only when the radiator holds what you saved. If
+a radiator is asleep when you save, HearthMage keeps trying in the background:
+after a minute at first, then less often (up to every 30 minutes) while the
+radiator stays unreachable.
+
+Once a room has a schedule, the **Schedule** panel at the top says whether the
+room is running its weekly program or holding the manual target. **Activate**
+runs the program; **Deactivate** goes back to the target you set by hand.
 
 HearthMage also checks once an hour that each radiator's program is still on
 or off the way you set it here. If something else changed it (the
@@ -151,11 +159,14 @@ skipped while a holiday is set. If a radiator still won't keep it after three
 tries in a day, the schedule page says so, and HearthMage tries again the next
 day or as soon as you change that schedule.
 
-**Why days can show "Not programmed":** the manufacturer's own app writes
-schedules in a way that can't be read back reliably over the local network. So a
-day may show as "not programmed" even if the hub is running one. Once you set a
-schedule here, HearthMage owns it, stores it, and is the source of truth. Keep a
-backup (see [Settings](#settings)) so you never lose your patterns.
+**On the radiator.** A schedule set in the manufacturer's app does not show
+here on its own, so a day can read "Not programmed" while the radiator runs
+one. Tap **Load from radiator** to see the week the radiator holds now. If it
+differs from the one saved here, choose **Replace saved schedule** to adopt it
+or **Keep mine** to leave things as they are; nothing changes until you choose.
+Once you set or load a schedule here, HearthMage owns it and is the source of
+truth. Keep a backup (see [Settings](#settings)) so you never lose your
+patterns.
 
 ## Holiday mode
 
@@ -199,7 +210,9 @@ and is left untouched; reload the page to try reading it again.
 ## Energy
 
 The **Energy** page (lightning icon in the top bar) estimates how much
-electricity each radiator has used.
+electricity each room's heating has used. These radiators have not answered
+energy readings so far, so the figures are estimates worked out from each
+room's temperature history, not meter readings.
 
 <table>
 <tr valign="top">
@@ -208,17 +221,24 @@ electricity each radiator has used.
 </tr>
 </table>
 
-- **Whole home** sums today and the last seven days across all radiators.
-- Each room shows **Daily** bars (today and the previous seven days) and
-  **Monthly** bars, in kWh.
+- **Whole home** sums today and the last seven days across the radiators that
+  report energy use. With none reporting, it says so and **Estimate from
+  heating time** gives the totals instead.
+- Each room shows **Heating time (estimate)**: hours today and over seven
+  days, with **Daily** and **Monthly** bars. With the room's radiator power
+  set, the figures are also given in kWh.
 - If you set a unit price (below), each figure also shows an estimated cost in
   brackets.
 
-Set your electricity price in **Unit price** — enter your price per kWh and tap
-**Save price**. All the cost estimates use it.
+Two settings at the bottom of the page feed the estimates:
 
-Rooms whose radiators do not report energy get an estimate from their
-temperature history instead. Once HearthMage has learned how a room warms and
+- **Radiator power** — the rated power of each room's radiators in watts, from
+  the radiator's label (add them up if a room has several). Tap **Save power**.
+  A room left blank is left out of the kWh and cost figures.
+- **Unit price** — your electricity price per kWh. Tap **Save price**.
+
+The heating time comes from each room's temperature history. Once HearthMage
+has learned how a room warms and
 cools, the estimate is the time at full power needed to warm the room and hold
 its target; until then it is the time the room was below its target, holding it
 included. Each room says
@@ -234,7 +254,7 @@ readings (a radiator out of radio range, or the app or hub off), the room says
 how many: its seven-day figure may then be low.
 
 **When a room is in use.** Each room on the Energy page links to a page where
-you say when the room is normally in use: up to six times a day, entered like
+you say when the room is normally in use (the schedule page links there too): up to six times a day, entered like
 a schedule and applied to the days you tick. For use past midnight, end the
 day at 00:00 and start the next day at 00:00. With that entered, Ways to save
 gets specific to your week:
@@ -254,14 +274,14 @@ This is advice only. It never changes a schedule or a target. The times are
 kept only by HearthMage, in a private file, and are left out of backup
 exports, because they say when the house is empty.
 
-Energy figures come from the radiators themselves and update in the background as
-each radiator wakes up, so a room may briefly show "No energy reading yet" or a
-figure that lags. It catches up on its own.
+A radiator that does report its own energy use shows **Daily (kWh)** and
+**Monthly (kWh)** bars from those readings instead. They update in the
+background as the radiator wakes up, so a figure may lag and then catch up.
 
 ## Temperature history
 
 The **History** page (chart icon in the top bar) draws each room's temperature
-over time, so you can see how it has tracked through the day.
+over time, so you can see how it has tracked through the day and the month.
 
 <table>
 <tr valign="top">
@@ -270,12 +290,16 @@ over time, so you can see how it has tracked through the day.
 </tr>
 </table>
 
-Each room shows its current reading, the range (low to high) over the recorded
-period, how many readings there are, and a line chart. History builds up while
-the app runs, so a fresh install shows "Not enough readings yet" until the app
-has been watching for a while.
+Each room has two charts: **Last 24 hours**, and **Last 30 days** as a daily
+average with the day's low to high shaded. The solid line is the room, the
+dashed line is the target, and the dotted line is the outdoor temperature when
+a location is set (see [Settings](#settings)). History builds up while the app
+runs, so a fresh install shows "Not enough readings yet" until the app has been
+watching for a while. Readings are kept for 30 days.
 
-Under **Heating nobody asked for**, expand **Controller replies** for a rise.
+**Heating nobody asked for** lists the times in the last 30 days when a room
+warmed quickly while its target was well below the room temperature. Expand
+**Controller replies** for a rise to see what the radiator reported.
 HearthMage reads the full status and holiday replies when it detects a rise
 and when it closes the event. Closure happens when the target calls for heat
 again or more than 15 minutes pass without a new peak. Each reply has its own
@@ -317,6 +341,11 @@ History charts. A decimal comma works too ("52,1"). The section shows when
 the outdoor temperature was last checked, or why the last check failed. Clear
 both fields and save to stop; HearthMage then sends nothing outside your
 network.
+
+**Manufacturer cloud.** Shows whether the hub is sending data to the
+manufacturer's server, which their app can use to reach the hub from outside
+your home. HearthMage works without it; tap **Turn off** to stop it, or
+**Turn on** to allow it again.
 
 **Signed-in devices** (only when a password is set). Lists every browser that
 is signed in: its name (like "Firefox on macOS"), its approximate network
@@ -375,13 +404,14 @@ on its own. A hub-wide problem shows a banner at the top of the rooms screen.
 Settings. Make sure the device running HearthMage is on the same network as the
 hub, and reserve a fixed address for the hub in your router.
 
-**"No energy reading yet" won't clear.** Radiators report energy only when awake,
-and reads can fail while they sleep. Give it time; it fills in as radiators wake.
+**The Energy page says no radiator has reported energy use.** These radiators
+have not answered energy readings so far. Set each room's **Radiator power** on
+the Energy page and use the heating-time estimates instead.
 
 **A schedule day shows "Not programmed" after I set it.** If you just saved it,
 it may still be pushing to a sleeping radiator. If it persists, re-open the
-schedule and save again. Remember that schedules set from the manufacturer's app
-can't be read back, so HearthMage only shows what it manages itself.
+schedule and save again. A schedule set from the manufacturer's app shows only
+after you tap **Load from radiator** on the schedule page.
 
 **I lost my schedules.** Restore from a backup on the Settings page. Export a
 fresh backup whenever you change your patterns so you always have a recent copy.

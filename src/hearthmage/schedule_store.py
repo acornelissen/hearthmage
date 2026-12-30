@@ -2,7 +2,8 @@
 
 This app owns the schedule definitions. They are kept here as JSON and written
 to the hub with `*P#`; the hub is a write target, not the source of truth. (The
-hub can return block detail with `*?P<day>`, but nothing imports it yet.) See
+hub can return block detail with `*?P<day>`: pushes are verified with it, and
+the schedule page's "Load from radiator" imports it on confirm.) See
 docs/nexho-protocol.md.
 
 Shape on disk: ``{"<zone>": {"<day>": [[target, start, end], ...]}}`` where day

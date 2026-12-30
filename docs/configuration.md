@@ -38,10 +38,12 @@ Several sidecar files are written next to the config file: `readings.json`
 (last-known temperatures), `schedules.json` (weekly programs), `energy.json`
 (last energy reading per zone), `history.db` (SQLite temperature/energy
 history), `sync.json` (schedule-sync state), `holiday.json` (holiday holds),
-`sessions.json` (signed-in devices, only with a password), and
-a `backups/` folder of timestamped config/schedule snapshots. Only the config
-and schedules are irreplaceable — the rest are caches or history that repopulate
-on their own.
+`sessions.json` (signed-in devices, only with a password), `occupancy.json`
+(the times each room is in use), `models.json` (what the app has learned about
+how each room warms and cools), and a `backups/` folder of timestamped
+config/schedule snapshots. Back up the config and schedules with the Settings
+page's export. `occupancy.json` is left out of exports on purpose and has to be
+re-entered if lost. The rest are caches or history that repopulate on their own.
 
 | Var | Meaning | Default |
 | --- | --- | --- |
@@ -55,7 +57,7 @@ on their own.
 | `HEARTHMAGE_OFF_ZERO` | Test switch: zone ids, comma-separated. Off is sent to these zones as the vendor's `*T0` instead of a 1 C setpoint | off |
 | `HEARTHMAGE_WIRE_CAPTURE` | Diagnostic: zone ids, comma-separated. Keeps every hub exchange in the history database for 30 days and reads those zones' status either side of each half hour | off |
 | `HEARTHMAGE_PRICE_PER_KWH` | Unit price seed for cost estimates | `0` |
-| `HEARTHMAGE_MQTT_HOST` | MQTT broker host (enables the HA bridge). A 10/8, 172.16/12 or 192.168/16 address, loopback, or a single-label, `.local`, `.lan`, `.home.arpa` or `.internal` name; anything else is ignored with a warning | off |
+| `HEARTHMAGE_MQTT_HOST` | MQTT broker host (enables the HA bridge; also set on the Settings page, which then wins). A 10/8, 172.16/12 or 192.168/16 address, loopback, or a single-label, `.local`, `.lan`, `.home.arpa` or `.internal` name; anything else is ignored with a warning | off |
 | `HEARTHMAGE_MQTT_PORT` / `_USERNAME` / `_PASSWORD` | Broker port and credentials | `1883` / — / — |
 | `HEARTHMAGE_MQTT_BASE_TOPIC` / `_NODE_ID` | Topic prefix and device node id | `hearthmage` / `hub` |
 | `HEARTHMAGE_PASSWORD` | Require this password to use the app | off (open) |
