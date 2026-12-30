@@ -6,7 +6,7 @@ over your home network, with no cloud account and nothing leaving the house
 (unless you set a location for the outdoor temperature; see Settings).
 
 This manual walks through everyday use. For installing and running the app, see
-the [README](../README.md).
+[setup and configuration](configuration.md) and [deployment](deployment.md).
 
 Each screen is shown twice: the phone layout on the left and the desktop layout
 on the right. The controls are identical; only the arrangement changes — on a
@@ -53,7 +53,7 @@ resets when you sign in correctly, and when the app restarts.
 
 If no password is set, the app opens straight to your rooms with no sign-in.
 This is fine on a trusted home network; if you want a password, see
-[Settings](#settings) and the README.
+[Settings](#settings) and the [security notes](security.md).
 
 <table>
 <tr valign="top">
@@ -365,7 +365,7 @@ to you.
 **The page says "Unknown host".** The app only answers to its IP address,
 `localhost`, a one-word name like `nas`, or a name ending in `.local`, `.lan`,
 `.home.arpa` or `.internal`. To use another name (such as a Tailscale MagicDNS
-name), add it to `HEARTHMAGE_ALLOWED_HOSTS`; see the README's Security section.
+name), add it to `HEARTHMAGE_ALLOWED_HOSTS`; see the [security notes](security.md).
 
 **A room shows a stale or old reading.** The radiator may be briefly unreachable
 over RF. HearthMage keeps the last known value and retries; it usually recovers
