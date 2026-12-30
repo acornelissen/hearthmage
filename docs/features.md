@@ -47,8 +47,9 @@ claim, see the [protocol notes](nexho-protocol.md).
 
 ## Holiday hold
 
-- Holds a zone at a frost temperature until a date. The hold is set on the hub,
-  so it works and ends on its own while the app is off.
+- Keeps a zone low until a date and time, then goes back to the weekly
+  schedule or to a temperature you choose. The hold is set on the hub, so it
+  works and ends on its own while the app is off.
 - Cancelling restores the zone's previous target.
 
 ## Radiator settings

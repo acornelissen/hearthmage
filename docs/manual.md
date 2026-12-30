@@ -170,10 +170,11 @@ patterns.
 
 ## Holiday mode
 
-At the bottom of the schedule screen, **Holiday** holds a room at a low frost
-temperature until a date you choose.
+At the bottom of the schedule screen, **Holiday** keeps a room low until the
+day you are back.
 
-- Set an **Until** date and a **Hold at °C** temperature, then tap
+- Set the **Back on** date and the **At** time, choose what happens then (**Go
+  back to the weekly schedule** or **Heat to** a temperature), and tap
   **Start holiday**.
 - The hold is set on the hub itself, so it keeps working even if HearthMage or
   the computer running it is switched off.
